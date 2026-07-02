@@ -1,0 +1,53 @@
+{
+  "manifest_version": "0.2",
+  "name": "vyud-publisher",
+  "display_name": "VYUD Publisher",
+  "version": "1.0.0",
+  "description": "Schedule and autopost content across your channels via VYUD Publisher (publisher.vyud.tech).",
+  "long_description": "Wraps the VYUD Publisher REST API as MCP tools: list accounts and models, generate a content plan, schedule single posts, and plan a whole week. Auto-logs in with your Publisher email + password (entered at install, stored by the OS keychain) and refreshes the access token itself.",
+  "author": {
+    "name": "VYUD AI"
+  },
+  "server": {
+    "type": "python",
+    "entry_point": "server.py",
+    "mcp_config": {
+      "command": "/Users/dmitrijvatutov/Claude/Projects/VYUD Publisher/vyud-publisher-mcp/.venv/bin/python",
+      "args": [
+        "${__dirname}/server.py"
+      ],
+      "env": {
+        "VYUD_EMAIL": "${user_config.email}",
+        "VYUD_PASSWORD": "${user_config.password}",
+        "VYUD_DEFAULT_TZ": "Europe/Moscow"
+      }
+    }
+  },
+  "user_config": {
+    "email": {
+      "type": "string",
+      "title": "Publisher email",
+      "description": "Email you use to sign in at publisher.vyud.tech",
+      "required": true
+    },
+    "password": {
+      "type": "string",
+      "title": "Publisher password",
+      "description": "Your publisher.vyud.tech password. Stored securely by the OS keychain; used only to log in to the Publisher API.",
+      "sensitive": true,
+      "required": true
+    }
+  },
+  "tools": [
+    { "name": "vyud_health", "description": "Check the Publisher API is up." },
+    { "name": "vyud_list_models", "description": "List available LLM models." },
+    { "name": "vyud_list_accounts", "description": "List connected publishing accounts (id + platform)." },
+    { "name": "vyud_list_posts", "description": "List the caller's posts, newest first." },
+    { "name": "vyud_inspect_api", "description": "Fetch the OpenAPI schema to verify contracts." },
+    { "name": "vyud_generate_content_plan", "description": "Generate a raw content plan for review." },
+    { "name": "vyud_schedule_post", "description": "Create a single scheduled post for autoposting." },
+    { "name": "vyud_schedule_week", "description": "Plan a whole week and create the scheduled posts." }
+  ],
+  "keywords": ["vyud", "publisher", "social", "scheduling", "telegram", "linkedin"],
+  "license": "UNLICENSED"
+}

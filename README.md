@@ -1,0 +1,134 @@
+# VYUD Publisher MCP
+
+An MCP (stdio) server that wraps the **VYUD Publisher** REST API
+(`publisher.vyud.tech`). From an agent you can list models/accounts, generate a
+weekly content plan with the Publisher's own LLMs, and **schedule a whole week
+of posts** — autoposting then happens through the Publisher's existing
+APScheduler. The Publisher backend is not modified; this is a pure wrapper.
+
+Server name: `vyud_publisher_mcp`. Python 3.11+ (FastMCP, httpx, pydantic v2).
+
+> 🇷🇺 **Быстрая памятка на русском** (как подключено в Code/Desktop/Cowork, авторизация,
+> планирование постов, справочник каналов, пересборка `.mcpb`, траблшутинг): [ПАМЯТКА.md](ПАМЯТКА.md).
+
+## Tools
+
+| Tool | Method | Auth | Notes |
+|------|--------|------|-------|
+| `vyud_health` | `GET /health` | no | liveness + version |
+| `vyud_list_models` | `GET /api/ai/models` | no | model `id`s for `model=` args |
+| `vyud_list_accounts` | `GET /api/accounts/` | yes | `id` + `platform` of channels |
+| `vyud_list_posts` | `GET /api/posts/` | yes | client-side `limit`/`offset`, `status`/`platform` filters |
+| `vyud_inspect_api` | `GET /openapi.json` | no | usually `available:false` in prod (SPA serves root) |
+| `vyud_generate_content_plan` | `POST /api/ai/content-plan` | yes | returns raw plan for review; **costs credits** |
+| `vyud_schedule_post` | `POST /api/posts/` | yes | one post, `status="scheduled"` |
+| `vyud_schedule_week` | content-plan + posts | yes | head workflow; **costs credits** when expanding |
+
+### How scheduling works (verified against the backend)
+
+- The scheduler publishes posts where `status == "scheduled"` **and**
+  `scheduled_at <= now`. So `scheduled_at` must be a **future, tz-aware**
+  ISO-8601 timestamp — a past time fires on the next tick.
+- Publishing resolves the channel + credentials from `account_id`. A scheduled
+  post with no `account_id` can never publish, so **`account_id` is required**
+  for `vyud_schedule_post` and `vyud_schedule_week`, and its platform must match
+  the post's `platform`.
+- `vyud_schedule_week` spreads posts **one time-slot per day first**: with
+  `times=["10:00","18:00"]` and 7 posts you get one post/day for 7 days at
+  10:00; 14 posts → two/day. `start_date` defaults to the **next Monday**
+  (strictly future). It returns a per-item table even on partial failure, so
+  posts already created are never silently lost.
+
+## Setup
+
+```bash
+cd vyud-publisher-mcp
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env          # then edit .env
+```
+
+**Auth.** Two options (see `.env.example`):
+
+- **Auto-login (recommended).** Set `VYUD_EMAIL` + `VYUD_PASSWORD` to your
+  Publisher credentials. The server logs in via `POST /api/auth/login`, caches
+  the access token in `.supabase_session.json` (chmod 600, gitignored), and
+  re-logins automatically when it nears expiry. This is needed because the
+  Publisher access token lives ~1h and there is no refresh endpoint — the token
+  is never pasted by hand. A helper is included: `python3 set_creds.py` prompts
+  for email + password (password hidden) and writes them to `.env`.
+- **Explicit token.** Set `VYUD_API_TOKEN` to a Supabase JWT for a quick test;
+  it takes precedence while valid but expires in ~1h.
+
+Without either, only `vyud_health` and `vyud_list_models` work; everything else
+returns a 401 with a hint.
+
+Run standalone (stdio):
+
+```bash
+python server.py
+```
+
+### Inspect with MCP Inspector
+
+```bash
+npx @modelcontextprotocol/inspector \
+  --command "$(pwd)/.venv/bin/python" --args "$(pwd)/server.py"
+```
+
+Then call `vyud_health` and `vyud_list_models` (no token needed), and
+`vyud_list_accounts` once `VYUD_API_TOKEN` is set.
+
+## Claude Desktop
+
+Add to `claude_desktop_config.json`
+(`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS):
+
+```json
+{
+  "mcpServers": {
+    "vyud_publisher": {
+      "command": "/ABSOLUTE/PATH/vyud-publisher-mcp/.venv/bin/python",
+      "args": ["/ABSOLUTE/PATH/vyud-publisher-mcp/server.py"],
+      "env": {
+        "VYUD_DEFAULT_TZ": "Europe/Moscow"
+      }
+    }
+  }
+}
+```
+
+Credentials live in the server's own `.env` (loaded automatically, chmod-600,
+gitignored), so they do **not** need to go in this JSON. If you prefer, you can
+instead put `VYUD_EMAIL` / `VYUD_PASSWORD` in the `env` block above and skip
+`.env` entirely.
+
+Restart Claude Desktop; the `vyud_*` tools appear in the tools list.
+
+## Example: plan and schedule a week
+
+> "Use `vyud_list_accounts` to find my Telegram channel, then
+> `vyud_schedule_week` with `topic="запуск VYUD Publisher"`,
+> `account_id=<that id>`, `platform="telegram"` to generate and schedule
+> 7 posts for next week."
+
+`vyud_schedule_week` calls `POST /api/ai/content-plan`, expands each day into
+full post text via `POST /api/ai/expand-plan-item` (set `expand=false` to skip
+the LLM and compose locally from the plan fields), assigns one slot per day, and
+creates each post with `status="scheduled"`.
+
+## Configuration
+
+| Env | Default | Purpose |
+|-----|---------|---------|
+| `VYUD_PUBLISHER_BASE_URL` | `https://publisher.vyud.tech` | API base URL |
+| `VYUD_API_PREFIX` | `/api` | API path prefix |
+| `VYUD_EMAIL` | — | Publisher login email (auto-login) |
+| `VYUD_PASSWORD` | — | Publisher password (auto-login) |
+| `VYUD_API_TOKEN` | — | explicit Supabase JWT; overrides auto-login while valid |
+| `VYUD_SESSION_FILE` | `./​.supabase_session.json` | cached access-token path |
+| `VYUD_DEFAULT_TZ` | `Europe/Moscow` | default tz for week slots |
+| `VYUD_HTTP_TIMEOUT` | `60` | HTTP timeout (s); LLM calls are slow |
+
+Secrets are read only from the environment — never hardcoded. `.env` is for
+local use; do not commit it.

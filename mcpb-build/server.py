@@ -1,0 +1,717 @@
+"""VYUD Publisher MCP server.
+
+A thin, read-mostly MCP wrapper around the **VYUD Publisher** REST API
+(`publisher.vyud.tech`). It lets an agent generate a weekly content plan with
+the Publisher's own LLMs and schedule a whole week of posts for autoposting via
+the Publisher's existing APScheduler — without touching the backend.
+
+Transport: stdio. Server name: ``vyud_publisher_mcp``.
+
+The contract below was verified against the live API and the backend source
+(``Retyreg/VYUD-AI-Scheduler``, v2.1.0):
+
+  * ``GET  /health``                     -> {"status","version"}        (no auth)
+  * ``GET  /api/ai/models``              -> [{id,name,provider,...}]     (no auth)
+  * ``GET  /api/accounts/``              -> [{id,name,platform,...}]     (auth)
+  * ``POST /api/ai/content-plan``        -> {plan,week_summary,is_json}  (auth, costs credits)
+  * ``POST /api/ai/expand-plan-item``    -> {content,...}                (auth, costs credits)
+  * ``GET  /api/posts/``                 -> [post,...]                   (auth)
+  * ``POST /api/posts/``                 -> post                         (auth)
+  * ``GET  /api/posts/{id}``             -> post                         (auth)
+
+Auth is a Supabase JWT passed as ``Authorization: Bearer <token>`` — supply it
+via ``VYUD_API_TOKEN``. ``/health`` and ``/api/ai/models`` work without it.
+
+Two facts from the backend that drive the scheduling tools:
+  * The scheduler publishes posts where ``status == "scheduled"`` AND
+    ``scheduled_at <= now`` — so a scheduled post needs a *future*, tz-aware
+    ``scheduled_at`` (otherwise it fires on the very next tick).
+  * Publishing resolves the channel/credentials from ``account_id``; with no
+    account the provider gets ``{}`` and the post can never publish. So
+    ``account_id`` is effectively REQUIRED for any post meant to autopost.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import math
+import os
+import time
+from datetime import date, datetime, time as dtime, timedelta
+from typing import Any, Optional
+from zoneinfo import ZoneInfo
+
+import httpx
+
+try:  # Optional: load the .env next to this file, regardless of the cwd the
+    # host (e.g. Claude Desktop) launches us from. Never required.
+    from dotenv import load_dotenv
+
+    load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+except Exception:  # pragma: no cover - dotenv is optional
+    pass
+
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+
+# ─── Configuration (secrets only via env, never hardcoded) ───────────────────
+
+BASE_URL = os.getenv("VYUD_PUBLISHER_BASE_URL", "https://publisher.vyud.tech").rstrip("/")
+API_PREFIX = "/" + os.getenv("VYUD_API_PREFIX", "/api").strip("/")
+API_TOKEN = os.getenv("VYUD_API_TOKEN")  # explicit Supabase JWT; optional override / quick test
+DEFAULT_TZ = os.getenv("VYUD_DEFAULT_TZ", "Europe/Moscow")
+HTTP_TIMEOUT = float(os.getenv("VYUD_HTTP_TIMEOUT", "60"))
+
+# Auto-login: the Publisher access token lives ~1h, and POST /api/auth/login
+# returns ONLY an access token (no refresh token), so we keep credentials and
+# re-login through the Publisher's own endpoint when the cached token nears
+# expiry. All optional — if unset, the server falls back to VYUD_API_TOKEN (or
+# runs open endpoints only).
+VYUD_EMAIL = os.getenv("VYUD_EMAIL")
+VYUD_PASSWORD = os.getenv("VYUD_PASSWORD")
+SESSION_FILE = os.getenv("VYUD_SESSION_FILE") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), ".supabase_session.json"
+)
+
+mcp = FastMCP("vyud_publisher_mcp")
+
+# Shared async client, created lazily so import never does network/IO.
+_client: Optional[httpx.AsyncClient] = None
+
+
+async def _get_client() -> httpx.AsyncClient:
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(timeout=HTTP_TIMEOUT)
+    return _client
+
+
+class ApiError(Exception):
+    """Normalized API failure carrying an HTTP-ish status and a short detail."""
+
+    def __init__(self, status: int | None, detail: str):
+        self.status = status
+        self.detail = detail
+        super().__init__(f"{status}: {detail}")
+
+
+# ─── Token manager (access-token auto-login) ─────────────────────────────────
+#
+# A Publisher access token lives ~1h and there is no refresh endpoint, so we
+# cache the token (with its expiry) and re-login via POST /api/auth/login when
+# it nears expiry. Precedence:
+#   1. A still-valid explicit VYUD_API_TOKEN (manual override / quick test).
+#   2. A cached access token from the session file, if not near expiry.
+#   3. A fresh login with VYUD_EMAIL / VYUD_PASSWORD.
+# If none are configured, auth headers are simply omitted (open endpoints work).
+
+_token_lock = asyncio.Lock()
+_session_cache: Optional[dict[str, Any]] = None
+
+
+def _jwt_exp(token: str | None) -> Optional[int]:
+    """Read the ``exp`` claim from a JWT without verifying the signature."""
+    if not token:
+        return None
+    try:
+        seg = token.split(".")[1]
+        seg += "=" * (-len(seg) % 4)
+        return int(json.loads(base64.urlsafe_b64decode(seg)).get("exp"))
+    except Exception:
+        return None
+
+
+def _load_session() -> Optional[dict[str, Any]]:
+    global _session_cache
+    if _session_cache is not None:
+        return _session_cache
+    try:
+        with open(SESSION_FILE) as f:
+            _session_cache = json.load(f)
+            return _session_cache
+    except Exception:
+        return None
+
+
+def _save_session(sess: dict[str, Any]) -> None:
+    global _session_cache
+    _session_cache = sess
+    try:
+        with open(SESSION_FILE, "w") as f:
+            json.dump(sess, f)
+        os.chmod(SESSION_FILE, 0o600)  # cached access token — keep it private
+    except Exception:
+        pass
+
+
+async def _login() -> dict[str, Any]:
+    if not (VYUD_EMAIL and VYUD_PASSWORD):
+        raise ApiError(None, "Auto-login not configured: set VYUD_EMAIL and VYUD_PASSWORD")
+    client = await _get_client()
+    resp = await client.post(
+        f"{BASE_URL}{API_PREFIX}/auth/login",
+        json={"email": VYUD_EMAIL, "password": VYUD_PASSWORD},
+        headers={"Accept": "application/json"},
+    )
+    if resp.status_code != 200:
+        raise ApiError(resp.status_code, f"Publisher login failed: {resp.text[:200]}")
+    data = resp.json()
+    access = data.get("access_token")
+    if not access:
+        raise ApiError(None, "Login succeeded but returned no access_token")
+    exp = _jwt_exp(access) or (int(time.time()) + int(data.get("expires_in") or 3600))
+    sess = {"access_token": access, "expires_at": exp}
+    _save_session(sess)
+    return sess
+
+
+async def _get_access_token() -> Optional[str]:
+    """Return a valid access token, logging in if needed, or None if no auth set."""
+    # 1) Explicit token wins while it is still comfortably valid.
+    if API_TOKEN:
+        exp = _jwt_exp(API_TOKEN)
+        if exp is None or exp - time.time() > 60:
+            return API_TOKEN
+    # 2/3) Cached token, re-login when near expiry. Serialized so concurrent
+    #      tool calls trigger only one login.
+    if not (VYUD_EMAIL and VYUD_PASSWORD):
+        return API_TOKEN  # no auto-login configured; may be an expired manual token or None
+    async with _token_lock:
+        sess = _load_session()
+        access = sess.get("access_token") if sess else None
+        exp = _jwt_exp(access)
+        if access and exp and exp - time.time() > 60:
+            return access
+        sess = await _login()
+        return sess["access_token"]
+
+
+async def _auth_headers() -> dict[str, str]:
+    headers = {"Accept": "application/json"}
+    try:
+        token = await _get_access_token()
+    except ApiError:
+        token = API_TOKEN  # refresh misconfigured — fall back to any explicit token
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _handle_api_error(exc: Exception) -> ApiError:
+    """Map any request/HTTP failure to a single ApiError shape."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        resp = exc.response
+        detail = resp.text or resp.reason_phrase
+        try:
+            body = resp.json()
+            detail = body.get("detail", body) if isinstance(body, dict) else body
+        except Exception:
+            pass
+        if resp.status_code == 401:
+            detail = (
+                "Unauthorized (401). Set VYUD_API_TOKEN to a valid Supabase JWT "
+                f"for this endpoint. Server said: {detail}"
+            )
+        return ApiError(resp.status_code, str(detail)[:800])
+    if isinstance(exc, httpx.RequestError):
+        return ApiError(None, f"Network error contacting {BASE_URL}: {exc}")
+    return ApiError(None, str(exc))
+
+
+async def _request(
+    method: str,
+    path: str,
+    *,
+    prefixed: bool = True,
+    json_body: Any | None = None,
+    params: dict[str, Any] | None = None,
+) -> Any:
+    """Issue one request and return parsed JSON, or raise ApiError.
+
+    ``prefixed`` controls whether ``API_PREFIX`` is inserted: ``/health`` and
+    ``/openapi.json`` live at the site root, everything else under ``/api``.
+    """
+    url = f"{BASE_URL}{API_PREFIX if prefixed else ''}{path}"
+    client = await _get_client()
+    try:
+        resp = await client.request(method, url, json=json_body, params=params, headers=await _auth_headers())
+        resp.raise_for_status()
+        if not resp.content:
+            return None
+        return resp.json()
+    except Exception as exc:  # noqa: BLE001 - normalized below
+        raise _handle_api_error(exc)
+
+
+def _err(exc: ApiError) -> dict[str, Any]:
+    return {"ok": False, "error": exc.detail, "status": exc.status}
+
+
+# ─── Read-only tools ─────────────────────────────────────────────────────────
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(title="Publisher health", readOnlyHint=True, openWorldHint=True)
+)
+async def vyud_health() -> dict[str, Any]:
+    """Check the Publisher API is up. GET /health (no auth required)."""
+    try:
+        data = await _request("GET", "/health", prefixed=False)
+        return {"ok": True, **(data if isinstance(data, dict) else {"data": data})}
+    except ApiError as exc:
+        return _err(exc)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(title="List AI models", readOnlyHint=True, openWorldHint=True)
+)
+async def vyud_list_models() -> dict[str, Any]:
+    """List LLMs available for generation. GET /api/ai/models (no auth required).
+
+    Returns each model's ``id`` (use it as the ``model`` argument elsewhere),
+    plus ``name``, ``provider`` and a short ``description``.
+    """
+    try:
+        data = await _request("GET", "/ai/models")
+        return {"ok": True, "count": len(data) if isinstance(data, list) else 0, "models": data}
+    except ApiError as exc:
+        return _err(exc)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(title="List accounts", readOnlyHint=True, openWorldHint=True)
+)
+async def vyud_list_accounts() -> dict[str, Any]:
+    """List connected publishing accounts. GET /api/accounts/ (auth required).
+
+    Returns ``id`` + ``platform`` (telegram/linkedin/vk/instagram) + ``name``
+    and the last health-check status. Use an account ``id`` as ``account_id``
+    when scheduling — it determines which channel a post publishes to.
+    """
+    try:
+        data = await _request("GET", "/accounts/")
+        accounts = [
+            {
+                "id": a.get("id"),
+                "name": a.get("name"),
+                "platform": a.get("platform"),
+                "last_check_ok": a.get("last_check_ok"),
+                "last_check_error": a.get("last_check_error"),
+            }
+            for a in (data or [])
+        ]
+        return {"ok": True, "count": len(accounts), "accounts": accounts}
+    except ApiError as exc:
+        return _err(exc)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(title="List posts", readOnlyHint=True, openWorldHint=True)
+)
+async def vyud_list_posts(
+    limit: int = 50,
+    offset: int = 0,
+    status: Optional[str] = None,
+    platform: Optional[str] = None,
+) -> dict[str, Any]:
+    """List the caller's posts, newest first. GET /api/posts/ (auth required).
+
+    The backend filters by ``status``/``platform`` only (no server-side
+    pagination), so ``limit``/``offset`` are applied client-side here.
+    ``status`` is one of draft / scheduled / publishing / published / retrying /
+    failed.
+    """
+    params: dict[str, Any] = {}
+    if status:
+        params["status"] = status
+    if platform:
+        params["platform"] = platform
+    try:
+        data = await _request("GET", "/posts/", params=params or None)
+        rows = data or []
+        total = len(rows)
+        page = rows[offset : offset + limit] if limit else rows[offset:]
+        return {"ok": True, "total": total, "limit": limit, "offset": offset, "posts": page}
+    except ApiError as exc:
+        return _err(exc)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(title="Inspect OpenAPI", readOnlyHint=True, openWorldHint=True)
+)
+async def vyud_inspect_api() -> dict[str, Any]:
+    """Fetch the live OpenAPI schema to verify the contract at runtime.
+
+    Note: the production deployment serves a SPA at the root and disables the
+    docs, so this commonly returns ``available: false``. It still works against
+    a local/dev backend where ``/openapi.json`` is exposed.
+    """
+    for path, prefixed in (("/openapi.json", False), ("/openapi.json", True)):
+        try:
+            client = await _get_client()
+            url = f"{BASE_URL}{API_PREFIX if prefixed else ''}{path}"
+            resp = await client.get(url, headers=await _auth_headers())
+            if resp.status_code == 200 and "json" in resp.headers.get("content-type", ""):
+                schema = resp.json()
+                return {
+                    "ok": True,
+                    "available": True,
+                    "source": url,
+                    "paths": sorted((schema.get("paths") or {}).keys()),
+                    "info": schema.get("info"),
+                }
+        except Exception:
+            continue
+    return {
+        "ok": True,
+        "available": False,
+        "note": "OpenAPI not exposed by this deployment (SPA serves root). "
+        "Contract is documented in server.py.",
+    }
+
+
+# ─── Generation ──────────────────────────────────────────────────────────────
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Generate content plan", readOnlyHint=False, destructiveHint=False, openWorldHint=True
+    )
+)
+async def vyud_generate_content_plan(
+    topic: str,
+    days: int = 7,
+    platform: str = "telegram",
+    model: str = "llama-3.3-70b-versatile",
+    language: str = "ru",
+    tone: str = "professional",
+    audience: Optional[str] = None,
+    context: Optional[str] = None,
+) -> dict[str, Any]:
+    """Generate a content plan with the Publisher's LLM. POST /api/ai/content-plan.
+
+    Auth required; this *costs credits* on the Publisher side (one charge per
+    day requested unless the user has their own provider key). Returns the raw
+    plan for review — does NOT create any posts. Each plan item typically
+    carries ``day, weekday, format, topic, hook, outline, cta, hashtags`` but
+    the exact shape is LLM/prompt-driven; check ``is_json`` before relying on
+    structure.
+    """
+    body = {
+        "topic": topic,
+        "days": days,
+        "platform": platform,
+        "model": model,
+        "language": language,
+        "tone": tone,
+    }
+    if audience:
+        body["audience"] = audience
+    if context:
+        body["context"] = context
+    try:
+        data = await _request("POST", "/ai/content-plan", json_body=body)
+        return {"ok": True, **(data if isinstance(data, dict) else {"data": data})}
+    except ApiError as exc:
+        return _err(exc)
+
+
+# ─── Scheduling ──────────────────────────────────────────────────────────────
+
+
+async def _resolve_account(account_id: str) -> dict[str, Any]:
+    """Return the caller's account row by id, or {} if not found."""
+    data = await _request("GET", "/accounts/")
+    for a in data or []:
+        if a.get("id") == account_id:
+            return a
+    return {}
+
+
+async def _create_scheduled_post(
+    content: str, platform: str, account_id: str, scheduled_at: str
+) -> dict[str, Any]:
+    body = {
+        "content": content,
+        "platform": platform,
+        "account_id": account_id,
+        "scheduled_at": scheduled_at,
+        "status": "scheduled",  # what the scheduler picks up (with scheduled_at <= now)
+    }
+    return await _request("POST", "/posts/", json_body=body)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Schedule one post", readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True
+    )
+)
+async def vyud_schedule_post(
+    content: str,
+    platform: str,
+    account_id: str,
+    scheduled_at: str,
+    model: Optional[str] = None,  # accepted for symmetry; posts store no model field
+) -> dict[str, Any]:
+    """Create a single SCHEDULED post for autoposting. POST /api/posts/ (auth).
+
+    ``account_id`` is required: it selects the channel + credentials the
+    scheduler publishes with — a scheduled post without it never publishes.
+    ``scheduled_at`` must be an ISO-8601 timestamp, ideally tz-aware and in the
+    future (a past time fires on the next scheduler tick). The post is created
+    with ``status="scheduled"``.
+    """
+    try:
+        account = await _resolve_account(account_id)
+        if not account:
+            return {"ok": False, "error": f"account_id {account_id!r} not found among your accounts"}
+        if account.get("platform") and account["platform"] != platform:
+            return {
+                "ok": False,
+                "error": f"platform mismatch: account is {account['platform']!r}, post is {platform!r}",
+            }
+        post = await _create_scheduled_post(content, platform, account_id, scheduled_at)
+        return {"ok": True, "post_id": post.get("id"), "status": post.get("status"), "post": post}
+    except ApiError as exc:
+        return _err(exc)
+
+
+def _next_monday(today: date) -> date:
+    """The nearest Monday strictly after ``today`` (never today)."""
+    delta = (0 - today.weekday()) % 7
+    return today + timedelta(days=delta or 7)
+
+
+def _as_list(v: Any) -> list[str]:
+    if isinstance(v, list):
+        return [str(x) for x in v]
+    if isinstance(v, str) and v.strip():
+        return [v.strip()]
+    return []
+
+
+def _compose_from_item(item: dict[str, Any], fallback_topic: str) -> str:
+    """Build a plain post body from a plan item's fields (local fallback)."""
+    parts: list[str] = []
+    if item.get("hook"):
+        parts.append(str(item["hook"]))
+    elif item.get("topic"):
+        parts.append(str(item["topic"]))
+    outline = item.get("outline")
+    if isinstance(outline, list) and outline:
+        parts.append("\n".join(f"• {x}" for x in outline))
+    elif isinstance(outline, str) and outline.strip():
+        parts.append(outline.strip())
+    if item.get("cta"):
+        parts.append(str(item["cta"]))
+    tags = _as_list(item.get("hashtags"))
+    if tags:
+        parts.append(" ".join(t if t.startswith("#") else f"#{t}" for t in tags))
+    text = "\n\n".join(p for p in parts if p)
+    return text or str(item.get("topic") or fallback_topic)
+
+
+async def _expand_item(
+    item: dict[str, Any], platform: str, model: str, language: str, audience: Optional[str]
+) -> str:
+    """Turn a plan item into full post text via /api/ai/expand-plan-item.
+
+    Falls back to a local compose if the field shape is unusable or the call
+    fails — so one bad item never aborts the week.
+    """
+    item_topic = str(item.get("topic") or "").strip()
+    if not item_topic:
+        return _compose_from_item(item, fallback_topic="")
+    body: dict[str, Any] = {
+        "day": int(item.get("day") or 1),
+        "topic": item_topic,
+        "platform": platform,
+        "model": model,
+        "language": language,
+        "outline": _as_list(item.get("outline")),
+        "hashtags": _as_list(item.get("hashtags")),
+    }
+    for k in ("weekday", "format", "hook", "cta"):
+        if item.get(k):
+            body[k] = str(item[k])
+    if audience:
+        body["audience"] = audience
+    try:
+        data = await _request("POST", "/ai/expand-plan-item", json_body=body)
+        text = (data or {}).get("content")
+        return text.strip() if isinstance(text, str) and text.strip() else _compose_from_item(item, item_topic)
+    except ApiError:
+        return _compose_from_item(item, item_topic)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Schedule a week of posts",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
+async def vyud_schedule_week(
+    account_id: str,
+    topic: Optional[str] = None,
+    items: Optional[list[dict[str, Any]]] = None,
+    platform: str = "telegram",
+    model: str = "llama-3.3-70b-versatile",
+    days: int = 7,
+    start_date: Optional[str] = None,  # "YYYY-MM-DD"; default = next Monday
+    times: Optional[list[str]] = None,  # ["10:00", "18:00"]
+    tz: str = DEFAULT_TZ,
+    expand: bool = True,
+    language: str = "ru",
+    audience: Optional[str] = None,
+) -> dict[str, Any]:
+    """Plan a whole week and create the scheduled posts. Head workflow tool.
+
+    Two modes:
+      * ``items``: a ready list of ``{content, platform?, account_id?}`` dicts.
+      * ``topic``: the Publisher generates a content plan, then each day is
+        turned into post text (``expand=True`` uses the LLM; ``False`` composes
+        locally from the plan fields) — this costs Publisher credits.
+
+    ``account_id`` is required (the autopost channel) and its platform must
+    match ``platform``. Posts are spread across the week one-time-slot-per-day
+    first: with ``times=["10:00","18:00"]`` and 7 posts you get one post/day for
+    7 days at 10:00; 14 posts gives two/day. ``start_date`` defaults to the next
+    Monday (strictly future, so nothing fires immediately).
+
+    Always returns a per-item table even on partial failure — posts already
+    created in Supabase are reported, never silently discarded.
+    """
+    times = times or ["10:00", "18:00"]
+    try:
+        parsed_times = [dtime.fromisoformat(t if len(t) > 5 else t + ":00") for t in times]
+    except ValueError as exc:
+        return {"ok": False, "error": f"bad time in `times`: {exc}"}
+
+    try:
+        zone = ZoneInfo(tz)
+    except Exception:
+        return {"ok": False, "error": f"unknown timezone {tz!r}"}
+
+    # 1) account is mandatory and must match the platform.
+    try:
+        account = await _resolve_account(account_id)
+    except ApiError as exc:
+        return _err(exc)
+    if not account:
+        return {"ok": False, "error": f"account_id {account_id!r} not found among your accounts"}
+    if account.get("platform") and account["platform"] != platform:
+        return {
+            "ok": False,
+            "error": f"platform mismatch: account is {account['platform']!r}, post is {platform!r}",
+        }
+
+    # 2) Build the list of post bodies.
+    posts: list[dict[str, Any]]
+    week_summary = None
+    if items:
+        posts = []
+        for it in items:
+            content = (it.get("content") or "").strip()
+            if not content:
+                continue
+            posts.append(
+                {
+                    "content": content,
+                    "platform": it.get("platform") or platform,
+                    "account_id": it.get("account_id") or account_id,
+                }
+            )
+        if not posts:
+            return {"ok": False, "error": "`items` contained no entries with non-empty `content`"}
+    elif topic:
+        try:
+            plan_resp = await _request(
+                "POST",
+                "/ai/content-plan",
+                json_body={
+                    "topic": topic,
+                    "days": days,
+                    "platform": platform,
+                    "model": model,
+                    "language": language,
+                },
+            )
+        except ApiError as exc:
+            return _err(exc)
+        week_summary = plan_resp.get("week_summary")
+        plan = plan_resp.get("plan")
+        if not plan_resp.get("is_json") or not isinstance(plan, list):
+            return {
+                "ok": False,
+                "error": "content-plan did not return a structured (JSON list) plan; "
+                "review it with vyud_generate_content_plan and pass `items` instead.",
+                "raw_plan": plan,
+            }
+        posts = []
+        for item in plan:
+            if not isinstance(item, dict):
+                continue
+            content = (
+                await _expand_item(item, platform, model, language, audience)
+                if expand
+                else _compose_from_item(item, topic)
+            )
+            posts.append({"content": content, "platform": platform, "account_id": account_id})
+        if not posts:
+            return {"ok": False, "error": "content-plan returned an empty/unusable plan"}
+    else:
+        return {"ok": False, "error": "provide either `topic` or `items`"}
+
+    # 3) Assign slots: one time-slot per day first (column-major), so posts
+    #    spread across distinct days before doubling up within a day.
+    n = len(posts)
+    num_days = max(days, math.ceil(n / len(parsed_times)))
+    base_day = date.fromisoformat(start_date) if start_date else _next_monday(datetime.now(zone).date())
+    slots: list[datetime] = []
+    for t in parsed_times:
+        for d in range(num_days):
+            slots.append(datetime.combine(base_day + timedelta(days=d), t, tzinfo=zone))
+            if len(slots) >= n:
+                break
+        if len(slots) >= n:
+            break
+
+    # 4) Create each scheduled post; collect per-item status, never abort early.
+    table: list[dict[str, Any]] = []
+    created = 0
+    for post, when in zip(posts, slots):
+        iso = when.isoformat()
+        row: dict[str, Any] = {
+            "scheduled_at": iso,
+            "platform": post["platform"],
+            "account_id": post["account_id"],
+        }
+        try:
+            res = await _create_scheduled_post(post["content"], post["platform"], post["account_id"], iso)
+            row["post_id"] = res.get("id")
+            row["status"] = res.get("status", "scheduled")
+            created += 1
+        except ApiError as exc:
+            row["status"] = "failed"
+            row["error"] = exc.detail
+        table.append(row)
+
+    return {
+        "ok": created > 0,
+        "requested": n,
+        "created": created,
+        "failed": n - created,
+        "timezone": tz,
+        "start_date": base_day.isoformat(),
+        "week_summary": week_summary,
+        "table": table,
+    }
+
+
+if __name__ == "__main__":
+    mcp.run()
