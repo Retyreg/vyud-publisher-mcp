@@ -1,0 +1,4 @@
+.supabase_session.json
+__pycache__/
+*.pyc
+.env

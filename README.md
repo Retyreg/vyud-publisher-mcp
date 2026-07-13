@@ -23,6 +23,20 @@ Server name: `vyud_publisher_mcp`. Python 3.11+ (FastMCP, httpx, pydantic v2).
 | `vyud_generate_content_plan` | `POST /api/ai/content-plan` | yes | returns raw plan for review; **costs credits** |
 | `vyud_schedule_post` | `POST /api/posts/` | yes | one post, `status="scheduled"` |
 | `vyud_schedule_week` | content-plan + posts | yes | head workflow; **costs credits** when expanding |
+| `vyud_update_post` | `PATCH /api/posts/{id}` | yes | edit content/schedule/platform/account of a draft/scheduled post |
+| `vyud_delete_post` | `DELETE /api/posts/{id}` | yes | permanently delete a draft/scheduled post; no undo |
+| `vyud_revert_post_to_draft` | `POST /api/posts/{id}/draft` | yes | pull a scheduled post back to draft, clears `scheduled_at` |
+| `vyud_publish_post_now` | `POST /api/posts/{id}/publish` | yes | publish immediately, bypassing the schedule; irreversible |
+
+### Editing and deleting posts
+
+A post can only be edited, reverted to draft, or deleted while it is still
+`draft` or `scheduled`. Once the scheduler has claimed it (`publishing`) or it
+is `published`/`retrying`/`failed`, the backend rejects the mutation with 409
+— this closes the race against an in-flight publish rather than yanking a post
+out from under it. `vyud_update_post` only changes the fields you pass (it
+can't null a field, e.g. clear `scheduled_at` — use `vyud_revert_post_to_draft`
+for that instead).
 
 ### How scheduling works (verified against the backend)
 

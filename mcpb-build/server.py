@@ -18,6 +18,10 @@ The contract below was verified against the live API and the backend source
   * ``GET  /api/posts/``                 -> [post,...]                   (auth)
   * ``POST /api/posts/``                 -> post                         (auth)
   * ``GET  /api/posts/{id}``             -> post                         (auth)
+  * ``PATCH /api/posts/{id}``            -> post                         (auth)
+  * ``DELETE /api/posts/{id}``           -> 204                          (auth)
+  * ``POST /api/posts/{id}/draft``       -> post                         (auth)
+  * ``POST /api/posts/{id}/publish``     -> result                       (auth)
 
 Auth is a Supabase JWT passed as ``Authorization: Bearer <token>`` — supply it
 via ``VYUD_API_TOKEN``. ``/health`` and ``/api/ai/models`` work without it.
@@ -29,6 +33,12 @@ Two facts from the backend that drive the scheduling tools:
   * Publishing resolves the channel/credentials from ``account_id``; with no
     account the provider gets ``{}`` and the post can never publish. So
     ``account_id`` is effectively REQUIRED for any post meant to autopost.
+
+A post can only be edited / rescheduled / reverted-to-draft / deleted while it
+is still ``draft`` or ``scheduled``. Once the scheduler claims it
+(``publishing``) or it is ``published``/``retrying``/``failed``, these
+mutations are rejected with 409 — the backend closes the TOCTOU window against
+an in-flight publish rather than yanking a post out from under it.
 """
 
 from __future__ import annotations
@@ -711,6 +721,123 @@ async def vyud_schedule_week(
         "week_summary": week_summary,
         "table": table,
     }
+
+
+# ─── Edit / delete ───────────────────────────────────────────────────────────
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Update a post", readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True
+    )
+)
+async def vyud_update_post(
+    post_id: str,
+    content: Optional[str] = None,
+    status: Optional[str] = None,
+    scheduled_at: Optional[str] = None,
+    platform: Optional[str] = None,
+    account_id: Optional[str] = None,
+    image_url: Optional[str] = None,
+) -> dict[str, Any]:
+    """Edit a draft or scheduled post. PATCH /api/posts/{post_id} (auth).
+
+    Only ``draft``/``scheduled`` posts are editable — once the scheduler has
+    claimed one (``publishing``) or it is ``published``/``retrying``/``failed``,
+    the backend rejects the edit with 409. Only the fields you pass are
+    changed; omit the rest. If you pass ``scheduled_at`` it must be a future,
+    ideally tz-aware ISO-8601 timestamp (the backend 400s otherwise). To move a
+    post's schedule off the calendar entirely, use ``vyud_revert_post_to_draft``
+    instead (this tool cannot null a field).
+    """
+    body: dict[str, Any] = {}
+    if content is not None:
+        body["content"] = content
+    if status is not None:
+        body["status"] = status
+    if scheduled_at is not None:
+        body["scheduled_at"] = scheduled_at
+    if platform is not None:
+        body["platform"] = platform
+    if account_id is not None:
+        body["account_id"] = account_id
+    if image_url is not None:
+        body["image_url"] = image_url
+    if not body:
+        return {"ok": False, "error": "no fields to update — pass at least one of content/status/scheduled_at/platform/account_id/image_url"}
+    try:
+        if account_id:
+            account = await _resolve_account(account_id)
+            if not account:
+                return {"ok": False, "error": f"account_id {account_id!r} not found among your accounts"}
+            check_platform = platform or account.get("platform")
+            if account.get("platform") and check_platform and account["platform"] != check_platform:
+                return {
+                    "ok": False,
+                    "error": f"platform mismatch: account is {account['platform']!r}, post is {check_platform!r}",
+                }
+        post = await _request("PATCH", f"/posts/{post_id}", json_body=body)
+        return {"ok": True, "post_id": post.get("id"), "status": post.get("status"), "post": post}
+    except ApiError as exc:
+        return _err(exc)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Delete a post", readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True
+    )
+)
+async def vyud_delete_post(post_id: str) -> dict[str, Any]:
+    """Permanently delete a draft or scheduled post. DELETE /api/posts/{post_id} (auth).
+
+    Only ``draft``/``scheduled`` posts can be deleted — a post the scheduler
+    has already claimed or sent is rejected with 409 instead of being yanked
+    mid-publish. There is no undo; confirm with the caller before deleting a
+    post that isn't clearly disposable.
+    """
+    try:
+        await _request("DELETE", f"/posts/{post_id}")
+        return {"ok": True, "post_id": post_id, "deleted": True}
+    except ApiError as exc:
+        return _err(exc)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Revert a post to draft", readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True
+    )
+)
+async def vyud_revert_post_to_draft(post_id: str) -> dict[str, Any]:
+    """Pull a scheduled post off the calendar back into draft. POST /api/posts/{post_id}/draft (auth).
+
+    Sets ``status="draft"`` and clears ``scheduled_at`` so the scheduler will
+    never pick it up, without deleting the content. Only works on posts still
+    ``draft``/``scheduled``; a claimed/sent post 409s.
+    """
+    try:
+        post = await _request("POST", f"/posts/{post_id}/draft")
+        return {"ok": True, "post_id": post.get("id"), "status": post.get("status"), "post": post}
+    except ApiError as exc:
+        return _err(exc)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Publish a post now", readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True
+    )
+)
+async def vyud_publish_post_now(post_id: str) -> dict[str, Any]:
+    """Publish a post immediately, bypassing its schedule. POST /api/posts/{post_id}/publish (auth).
+
+    Sends the post to its platform right now regardless of ``scheduled_at``.
+    This is irreversible (it actually posts to the live channel) — confirm
+    with the caller before invoking.
+    """
+    try:
+        result = await _request("POST", f"/posts/{post_id}/publish")
+        return {"ok": True, "post_id": post_id, "result": result}
+    except ApiError as exc:
+        return _err(exc)
 
 
 if __name__ == "__main__":

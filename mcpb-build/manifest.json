@@ -2,9 +2,9 @@
   "manifest_version": "0.2",
   "name": "vyud-publisher",
   "display_name": "VYUD Publisher",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Schedule and autopost content across your channels via VYUD Publisher (publisher.vyud.tech).",
-  "long_description": "Wraps the VYUD Publisher REST API as MCP tools: list accounts and models, generate a content plan, schedule single posts, and plan a whole week. Auto-logs in with your Publisher email + password (entered at install, stored by the OS keychain) and refreshes the access token itself.",
+  "long_description": "Wraps the VYUD Publisher REST API as MCP tools: list accounts and models, generate a content plan, schedule/edit/delete posts, revert to draft, publish now, and plan a whole week. Auto-logs in with your Publisher email + password (entered at install, stored by the OS keychain) and refreshes the access token itself.",
   "author": {
     "name": "VYUD AI"
   },
@@ -46,7 +46,11 @@
     { "name": "vyud_inspect_api", "description": "Fetch the OpenAPI schema to verify contracts." },
     { "name": "vyud_generate_content_plan", "description": "Generate a raw content plan for review." },
     { "name": "vyud_schedule_post", "description": "Create a single scheduled post for autoposting." },
-    { "name": "vyud_schedule_week", "description": "Plan a whole week and create the scheduled posts." }
+    { "name": "vyud_schedule_week", "description": "Plan a whole week and create the scheduled posts." },
+    { "name": "vyud_update_post", "description": "Edit a draft or scheduled post's content, schedule, platform, or account." },
+    { "name": "vyud_delete_post", "description": "Permanently delete a draft or scheduled post." },
+    { "name": "vyud_revert_post_to_draft", "description": "Pull a scheduled post back to draft and clear its schedule." },
+    { "name": "vyud_publish_post_now", "description": "Publish a post immediately, bypassing its schedule." }
   ],
   "keywords": ["vyud", "publisher", "social", "scheduling", "telegram", "linkedin"],
   "license": "UNLICENSED"
