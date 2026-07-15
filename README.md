@@ -21,6 +21,7 @@ Server name: `vyud_publisher_mcp`. Python 3.11+ (FastMCP, httpx, pydantic v2).
 | `vyud_list_posts` | `GET /api/posts/` | yes | client-side `limit`/`offset`, `status`/`platform` filters |
 | `vyud_inspect_api` | `GET /openapi.json` | no | usually `available:false` in prod (SPA serves root) |
 | `vyud_generate_content_plan` | `POST /api/ai/content-plan` | yes | returns raw plan for review; **costs credits** |
+| `vyud_generate_image` | `POST /api/ai/generate-image` | yes | FLUX/Gemini via OpenRouter; **costs credits**; optional `post_id` attaches it in one call |
 | `vyud_schedule_post` | `POST /api/posts/` | yes | one post, `status="scheduled"` |
 | `vyud_schedule_week` | content-plan + posts | yes | head workflow; **costs credits** when expanding |
 | `vyud_update_post` | `PATCH /api/posts/{id}` | yes | edit content/schedule/platform/account of a draft/scheduled post |
