@@ -22,7 +22,7 @@ Server name: `vyud_publisher_mcp`. Python 3.11+ (FastMCP, httpx, pydantic v2).
 | `vyud_inspect_api` | `GET /openapi.json` | no | usually `available:false` in prod (SPA serves root) |
 | `vyud_generate_content_plan` | `POST /api/ai/content-plan` | yes | returns raw plan for review; **costs credits** |
 | `vyud_generate_image` | `POST /api/ai/generate-image` | yes | FLUX/Gemini via OpenRouter; **costs credits**; optional `post_id` attaches it in one call |
-| `vyud_schedule_post` | `POST /api/posts/` | yes | one post, `status="scheduled"` |
+| `vyud_schedule_post` | `POST /api/posts/` | yes | one post, `status="scheduled"`; **Instagram posts need an image — see below** |
 | `vyud_schedule_week` | content-plan + posts | yes | head workflow; **costs credits** when expanding |
 | `vyud_update_post` | `PATCH /api/posts/{id}` | yes | edit content/schedule/platform/account of a draft/scheduled post |
 | `vyud_delete_post` | `DELETE /api/posts/{id}` | yes | permanently delete a draft/scheduled post; no undo |
@@ -38,6 +38,28 @@ is `published`/`retrying`/`failed`, the backend rejects the mutation with 409
 out from under it. `vyud_update_post` only changes the fields you pass (it
 can't null a field, e.g. clear `scheduled_at` — use `vyud_revert_post_to_draft`
 for that instead).
+
+### Instagram posts require an image
+
+`vyud_schedule_post` has no `image_url` argument — the field doesn't exist on
+the create endpoint, and Instagram's Graph API has no text-only post type. The
+backend enforces this: a `platform="instagram"` post with `status="scheduled"`
+and no `image_url` gets rejected with 400 (`draft` posts are exempt). This is
+not a missing MCP capability, it's a two-step flow:
+
+1. Create the post as `draft` (or `scheduled` for a non-Instagram platform
+   first, then switch platform later) via `vyud_schedule_post`.
+2. Attach the image with **either**:
+   - `vyud_generate_image(prompt=..., post_id=<id>)` — generates via
+     OpenRouter and PATCHes `image_url` onto the post in one call, or
+   - `vyud_update_post(post_id=<id>, image_url=<existing url>)` — if you
+     already have a hosted image URL.
+3. If the post was left as `draft` in step 1, flip it to scheduled:
+   `vyud_update_post(post_id=<id>, status="scheduled", scheduled_at=...)`.
+
+Skipping step 2 for Instagram surfaces as a 400 on the `scheduled` write (from
+`vyud_schedule_post` directly, or from `vyud_update_post` if you try to
+schedule a still-imageless draft) — not a silent failure.
 
 ### How scheduling works (verified against the backend)
 
