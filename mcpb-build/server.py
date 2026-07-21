@@ -15,6 +15,7 @@ The contract below was verified against the live API and the backend source
   * ``GET  /api/accounts/``              -> [{id,name,platform,...}]     (auth)
   * ``POST /api/ai/content-plan``        -> {plan,week_summary,is_json}  (auth, costs credits)
   * ``POST /api/ai/expand-plan-item``    -> {content,...}                (auth, costs credits)
+  * ``POST /api/ai/generate-image``      -> {url,prompt,persistent}      (auth, costs credits)
   * ``GET  /api/posts/``                 -> [post,...]                   (auth)
   * ``POST /api/posts/``                 -> post                         (auth)
   * ``GET  /api/posts/{id}``             -> post                         (auth)
@@ -237,16 +238,24 @@ async def _request(
     prefixed: bool = True,
     json_body: Any | None = None,
     params: dict[str, Any] | None = None,
+    timeout: float | None = None,
 ) -> Any:
     """Issue one request and return parsed JSON, or raise ApiError.
 
     ``prefixed`` controls whether ``API_PREFIX`` is inserted: ``/health`` and
     ``/openapi.json`` live at the site root, everything else under ``/api``.
+    ``timeout`` overrides ``VYUD_HTTP_TIMEOUT`` for this call only — needed
+    for endpoints whose backend budget exceeds the shared client's default
+    (e.g. image generation, which opens its own 90s upstream call plus a
+    Supabase Storage upload).
     """
     url = f"{BASE_URL}{API_PREFIX if prefixed else ''}{path}"
     client = await _get_client()
     try:
-        resp = await client.request(method, url, json=json_body, params=params, headers=await _auth_headers())
+        resp = await client.request(
+            method, url, json=json_body, params=params, headers=await _auth_headers(),
+            timeout=timeout if timeout is not None else HTTP_TIMEOUT,
+        )
         resp.raise_for_status()
         if not resp.content:
             return None
@@ -426,6 +435,58 @@ async def vyud_generate_content_plan(
         return {"ok": True, **(data if isinstance(data, dict) else {"data": data})}
     except ApiError as exc:
         return _err(exc)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Generate an image", readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True
+    )
+)
+async def vyud_generate_image(
+    prompt: str,
+    platform: str = "telegram",
+    post_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Generate an image and get a permanent URL. POST /api/ai/generate-image (auth).
+
+    Generates via the Publisher's image provider (OpenRouter: FLUX / Gemini
+    image models) and persists it to Supabase Storage, returning a permanent
+    ``url``. This *costs credits* (5 per image) — charged up front, refunded
+    automatically if generation fails. ``platform`` only picks the aspect
+    ratio (telegram/vk/instagram -> 1:1, linkedin -> 16:9); it does not
+    restrict which post the image can be attached to.
+
+    If ``post_id`` is given, immediately PATCHes that post's ``image_url`` to
+    the new URL — equivalent to calling ``vyud_update_post`` right after, so a
+    single call can generate-and-attach in one step when planning a post.
+    Only draft/scheduled posts accept the update; a claimed/sent post 409s on
+    that PATCH, but the image itself is still generated and its URL returned
+    (see ``post_update_error``).
+    """
+    try:
+        # Longer than VYUD_HTTP_TIMEOUT's default (60s): the backend opens its
+        # own 90s upstream OpenRouter call plus a Supabase Storage upload, so
+        # the true budget for this endpoint exceeds the shared client's
+        # default. A too-short timeout here would abandon a call that keeps
+        # running (and stays charged) server-side — see README.
+        data = await _request(
+            "POST", "/ai/generate-image", json_body={"prompt": prompt, "platform": platform}, timeout=150.0
+        )
+    except ApiError as exc:
+        return _err(exc)
+
+    url = (data or {}).get("url")
+    result: dict[str, Any] = {"ok": True, "url": url, "prompt": (data or {}).get("prompt", prompt)}
+
+    if post_id and url:
+        try:
+            post = await _request("PATCH", f"/posts/{post_id}", json_body={"image_url": url})
+            result["post_id"] = post.get("id")
+            result["post_status"] = post.get("status")
+        except ApiError as exc:
+            result["post_update_error"] = exc.detail
+
+    return result
 
 
 # ─── Scheduling ──────────────────────────────────────────────────────────────

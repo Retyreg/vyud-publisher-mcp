@@ -45,21 +45,26 @@ for that instead).
 the create endpoint, and Instagram's Graph API has no text-only post type. The
 backend enforces this: a `platform="instagram"` post with `status="scheduled"`
 and no `image_url` gets rejected with 400 (`draft` posts are exempt). This is
-not a missing MCP capability, it's a two-step flow:
+not a missing MCP capability, it's a two-step flow. Note: `vyud_schedule_post`
+always creates `status="scheduled"` (it has no way to create a `draft`), so for
+Instagram you must create the post on **another platform first**, attach the
+image, then switch `platform` to `instagram`:
 
-1. Create the post as `draft` (or `scheduled` for a non-Instagram platform
-   first, then switch platform later) via `vyud_schedule_post`.
+1. `vyud_schedule_post(...)` with a non-Instagram `platform`/`account_id`
+   (e.g. `telegram`) — creates the post as `scheduled`, no image required yet.
 2. Attach the image with **either**:
    - `vyud_generate_image(prompt=..., post_id=<id>)` — generates via
      OpenRouter and PATCHes `image_url` onto the post in one call, or
    - `vyud_update_post(post_id=<id>, image_url=<existing url>)` — if you
      already have a hosted image URL.
-3. If the post was left as `draft` in step 1, flip it to scheduled:
-   `vyud_update_post(post_id=<id>, status="scheduled", scheduled_at=...)`.
+3. `vyud_update_post(post_id=<id>, platform="instagram", account_id=<ig account>)`
+   to switch it onto the Instagram channel now that it has an image.
 
-Skipping step 2 for Instagram surfaces as a 400 on the `scheduled` write (from
-`vyud_schedule_post` directly, or from `vyud_update_post` if you try to
-schedule a still-imageless draft) — not a silent failure.
+Skipping step 2 surfaces as a 400 (verified 2026-07-21) as soon as a write
+would leave the post `platform="instagram"` + `status="scheduled"` with no
+`image_url` — whether that's `vyud_schedule_post` creating it directly on
+Instagram, or `vyud_update_post` switching platform on a still-imageless post
+— not a silent failure.
 
 ### How scheduling works (verified against the backend)
 
