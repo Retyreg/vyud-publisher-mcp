@@ -147,6 +147,41 @@ instead put `VYUD_EMAIL` / `VYUD_PASSWORD` in the `env` block above and skip
 
 Restart Claude Desktop; the `vyud_*` tools appear in the tools list.
 
+## Remote connector (streamable-HTTP + OAuth)
+
+By default this server only runs over stdio (Code / Desktop-chat / the `.mcpb`
+extension). It can also run as a public **remote MCP connector** — one
+deployment, reachable over HTTPS, gated by an OAuth 2.1 login instead of a
+local process — for clients that only take a URL (e.g. Cowork).
+
+Set these on the deployment that should serve remote traffic (leave unset
+everywhere else — stdio stays the default):
+
+| Env | Purpose |
+|-----|---------|
+| `VYUD_MCP_TRANSPORT` | `streamable-http` to enable it |
+| `VYUD_MCP_HOST` / `VYUD_MCP_PORT` | bind address for the reverse proxy to target (default `127.0.0.1:8000`) |
+| `VYUD_MCP_PUBLIC_URL` | the externally-visible `https://` origin (OAuth issuer/resource identifier) |
+| `VYUD_MCP_OAUTH_DB` | SQLite path for client registrations + tokens (default: next to `server.py`) |
+
+The OAuth authorization server is self-hosted (`oauth_provider.py`, using the
+`mcp` SDK's `OAuthAuthorizationServerProvider`): clients register themselves
+(RFC 7591 DCR), PKCE is required, and the `/authorize` step shows a login
+form. That form's credentials are checked against the Publisher API's own
+`POST /api/auth/login` and **must match `VYUD_EMAIL`** — this is a single-
+tenant gate, not a multi-user system. Logging in does not give the caller
+their own Publisher session; the tools still call the Publisher API using
+this server's own cached session (`VYUD_EMAIL`/`VYUD_PASSWORD` as above).
+
+Deployment templates: [`deploy/vyud-publisher-mcp.service`](deploy/vyud-publisher-mcp.service)
+(systemd) and [`deploy/nginx-publisher-mcp.conf`](deploy/nginx-publisher-mcp.conf)
+(reverse proxy — terminate TLS with certbot in front of this).
+
+In Claude's connector UI, add `https://<your-domain>/mcp` as a custom
+connector with OAuth; the discovery endpoints
+(`/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource`)
+and DCR (`/register`) mean no manual client ID/secret entry is needed.
+
 ## Example: plan and schedule a week
 
 > "Use `vyud_list_accounts` to find my Telegram channel, then

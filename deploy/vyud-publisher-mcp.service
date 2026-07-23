@@ -1,0 +1,16 @@
+[Unit]
+Description=VYUD Publisher remote MCP connector (streamable-HTTP + OAuth)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/vyud-publisher-mcp
+# server.py loads .env from its own directory itself (python-dotenv) — no
+# EnvironmentFile needed here, and it avoids systemd's stricter quoting rules.
+ExecStart=/root/vyud-publisher-mcp/.venv/bin/python /root/vyud-publisher-mcp/server.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -66,6 +66,8 @@ except Exception:  # pragma: no cover - dotenv is optional
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, RedirectResponse
 
 # ─── Configuration (secrets only via env, never hardcoded) ───────────────────
 
@@ -86,7 +88,99 @@ SESSION_FILE = os.getenv("VYUD_SESSION_FILE") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), ".supabase_session.json"
 )
 
-mcp = FastMCP("vyud_publisher_mcp")
+# ─── Transport ─────────────────────────────────────────────────────────────
+# Default is stdio (Code/Desktop-chat, unchanged). Set
+# VYUD_MCP_TRANSPORT=streamable-http to run this as the public remote MCP
+# connector instead, behind a reverse proxy that terminates TLS.
+# VYUD_MCP_PUBLIC_URL is the externally-visible https:// origin (used as the
+# OAuth issuer/resource identifiers) — NOT the same thing as
+# VYUD_PUBLISHER_BASE_URL, which is the Publisher API this server wraps.
+TRANSPORT = os.getenv("VYUD_MCP_TRANSPORT", "stdio")
+MCP_HOST = os.getenv("VYUD_MCP_HOST", "127.0.0.1")
+MCP_PORT = int(os.getenv("VYUD_MCP_PORT", "8000"))
+MCP_PUBLIC_URL = os.getenv("VYUD_MCP_PUBLIC_URL", "").rstrip("/")
+
+LOGIN_FORM = """<!doctype html>
+<html><head><meta charset="utf-8"><title>VYUD Publisher — Sign in</title>
+<style>
+body{{font-family:system-ui,sans-serif;background:#0b0d12;color:#e6e6e6;display:flex;
+     align-items:center;justify-content:center;height:100vh;margin:0}}
+form{{background:#151822;padding:2rem 2.5rem;border-radius:12px;width:320px;
+     box-shadow:0 8px 24px rgba(0,0,0,.4)}}
+h1{{font-size:1.05rem;margin:0 0 1.2rem;font-weight:600}}
+label{{display:block;font-size:.85rem;margin:.8rem 0 .3rem;color:#9aa4b2}}
+input{{width:100%;padding:.6rem .7rem;border-radius:8px;border:1px solid #2a2f3a;
+      background:#0e1117;color:#e6e6e6;box-sizing:border-box;font-size:.95rem}}
+button{{width:100%;margin-top:1.4rem;padding:.7rem;border:0;border-radius:8px;
+       background:#5b8def;color:#fff;font-size:.95rem;cursor:pointer}}
+.err{{color:#f97066;font-size:.85rem;margin-top:.8rem}}
+</style></head><body>
+<form method="post" action="/login?session={session}">
+<h1>VYUD Publisher — sign in to authorize this connector</h1>
+<label>Email</label><input type="email" name="email" required autofocus>
+<label>Password</label><input type="password" name="password" required>
+{error}
+<button type="submit">Sign in</button>
+</form></body></html>"""
+
+EXPIRED_HTML = "<h1>Link expired</h1><p>Start adding the connector again in Claude.</p>"
+
+if TRANSPORT == "streamable-http":
+    if not MCP_PUBLIC_URL:
+        raise RuntimeError("VYUD_MCP_PUBLIC_URL is required when VYUD_MCP_TRANSPORT=streamable-http")
+    if not VYUD_EMAIL:
+        raise RuntimeError("VYUD_EMAIL is required when VYUD_MCP_TRANSPORT=streamable-http (it gates the OAuth login)")
+
+    from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+
+    from oauth_provider import VyudOAuthProvider
+
+    oauth_provider = VyudOAuthProvider(
+        db_path=os.getenv(
+            "VYUD_MCP_OAUTH_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "oauth.sqlite3")
+        ),
+        publisher_base_url=BASE_URL,
+        owner_email=VYUD_EMAIL,
+    )
+
+    mcp = FastMCP(
+        "vyud_publisher_mcp",
+        host=MCP_HOST,
+        port=MCP_PORT,
+        auth_server_provider=oauth_provider,
+        auth=AuthSettings(
+            issuer_url=MCP_PUBLIC_URL,
+            resource_server_url=MCP_PUBLIC_URL,
+            client_registration_options=ClientRegistrationOptions(enabled=True, default_scopes=["publisher"]),
+            revocation_options=RevocationOptions(enabled=True),
+        ),
+    )
+
+    @mcp.custom_route("/login", methods=["GET", "POST"])
+    async def login(request: Request):
+        session_id = request.query_params.get("session", "")
+        pending = oauth_provider.peek_pending(session_id)
+        if pending is None:
+            return HTMLResponse(EXPIRED_HTML, status_code=400)
+
+        if request.method == "GET":
+            return HTMLResponse(LOGIN_FORM.format(session=session_id, error=""))
+
+        form = await request.form()
+        email = (form.get("email") or "").strip()
+        password = form.get("password") or ""
+        if not await oauth_provider.verify_owner_login(email, password):
+            return HTMLResponse(
+                LOGIN_FORM.format(session=session_id, error='<p class="err">Invalid email or password.</p>'),
+                status_code=401,
+            )
+        redirect_url = oauth_provider.complete_login(session_id, subject=email)
+        if redirect_url is None:
+            return HTMLResponse(EXPIRED_HTML, status_code=400)
+        return RedirectResponse(redirect_url, status_code=302)
+
+else:
+    mcp = FastMCP("vyud_publisher_mcp")
 
 # Shared async client, created lazily so import never does network/IO.
 _client: Optional[httpx.AsyncClient] = None
@@ -902,4 +996,4 @@ async def vyud_publish_post_now(post_id: str) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    mcp.run()
+    mcp.run(transport=TRANSPORT)
