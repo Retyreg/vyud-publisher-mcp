@@ -131,9 +131,14 @@ if TRANSPORT == "streamable-http":
     if not VYUD_EMAIL:
         raise RuntimeError("VYUD_EMAIL is required when VYUD_MCP_TRANSPORT=streamable-http (it gates the OAuth login)")
 
+    from urllib.parse import urlparse
+
     from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+    from mcp.server.transport_security import TransportSecuritySettings
 
     from oauth_provider import VyudOAuthProvider
+
+    _public_host = urlparse(MCP_PUBLIC_URL).netloc  # e.g. "publisher-mcp.vyud.tech" (no port -> https default)
 
     oauth_provider = VyudOAuthProvider(
         db_path=os.getenv(
@@ -153,6 +158,14 @@ if TRANSPORT == "streamable-http":
             resource_server_url=MCP_PUBLIC_URL,
             client_registration_options=ClientRegistrationOptions(enabled=True, default_scopes=["publisher"]),
             revocation_options=RevocationOptions(enabled=True),
+        ),
+        # The default DNS-rebinding guard only allows Host: 127.0.0.1 — but
+        # requests arrive through the reverse proxy with the public Host
+        # header, so it must be explicitly allow-listed here.
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=[_public_host, MCP_HOST + ":*"],
+            allowed_origins=[MCP_PUBLIC_URL],
         ),
     )
 
