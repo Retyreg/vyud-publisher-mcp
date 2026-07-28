@@ -510,7 +510,7 @@ async def vyud_inspect_api() -> dict[str, Any]:
 )
 async def vyud_generate_content_plan(
     topic: str,
-    days: int = 7,
+    days: int = 7,  # accepted for compatibility, ignored — see docstring
     platform: str = "telegram",
     model: str = "llama-3.3-70b-versatile",
     language: str = "ru",
@@ -520,16 +520,22 @@ async def vyud_generate_content_plan(
 ) -> dict[str, Any]:
     """Generate a content plan with the Publisher's LLM. POST /api/ai/content-plan.
 
-    Auth required; this *costs credits* on the Publisher side (one charge per
-    day requested unless the user has their own provider key). Returns the raw
-    plan for review — does NOT create any posts. Each plan item typically
-    carries ``day, weekday, format, topic, hook, outline, cta, hashtags`` but
-    the exact shape is LLM/prompt-driven; check ``is_json`` before relying on
-    structure.
+    Always returns a **fixed 7-day week (Mon–Sun)** — the Publisher's plan
+    prompt is built around that week and cannot produce another length.
+
+    Auth required; this *costs credits* on the Publisher side: a flat 7 credits
+    per plan (one per day of the week it returns), unless the user has their own
+    provider key. Returns the raw plan for review — does NOT create any posts.
+    Each plan item typically carries ``day, weekday, format, topic, hook,
+    outline, cta, hashtags`` but the exact shape is LLM/prompt-driven; check
+    ``is_json`` before relying on structure.
+
+    ``days`` is accepted only for backwards compatibility and is IGNORED — it
+    is not sent to the API. Asking for 30 days does not produce 30 days, and
+    (since 2026-07-28) no longer costs 30 credits either.
     """
     body = {
         "topic": topic,
-        "days": days,
         "platform": platform,
         "model": model,
         "language": language,
@@ -838,7 +844,12 @@ async def vyud_schedule_week(
       * ``items``: a ready list of ``{content, platform?, account_id?}`` dicts.
       * ``topic``: the Publisher generates a content plan, then each day is
         turned into post text (``expand=True`` uses the LLM; ``False`` composes
-        locally from the plan fields) — this costs Publisher credits.
+        locally from the plan fields) — this costs Publisher credits: a flat 7
+        for the plan, plus one per expanded post.
+
+    In ``topic`` mode the generated plan is always a fixed 7-day week — ``days``
+    does not change that. ``days`` controls only how the resulting posts are
+    spread across the schedule (see the slot rule below).
 
     ``account_id`` is required (the autopost channel) and its platform must
     match ``platform``. Posts are spread across the week one-time-slot-per-day
@@ -897,8 +908,11 @@ async def vyud_schedule_week(
                 "POST",
                 "/ai/content-plan",
                 json_body={
+                    # No "days": the plan endpoint always returns a fixed
+                    # Mon–Sun week. `days` below controls how the resulting
+                    # posts are spread across the schedule, not how many the
+                    # LLM generates.
                     "topic": topic,
-                    "days": days,
                     "platform": platform,
                     "model": model,
                     "language": language,
