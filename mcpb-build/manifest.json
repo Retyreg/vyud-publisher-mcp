@@ -2,7 +2,7 @@
   "manifest_version": "0.2",
   "name": "vyud-publisher",
   "display_name": "VYUD Publisher",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Schedule and autopost content across your channels via VYUD Publisher (publisher.vyud.tech).",
   "long_description": "Wraps the VYUD Publisher REST API as MCP tools: list accounts and models, generate a content plan, generate/attach post images, schedule/edit/delete posts, revert to draft, publish now, and plan a whole week. Auto-logs in with your Publisher email + password (entered at install, stored by the OS keychain) and refreshes the access token itself.",
   "author": {
@@ -46,6 +46,7 @@
     { "name": "vyud_inspect_api", "description": "Fetch the OpenAPI schema to verify contracts." },
     { "name": "vyud_generate_content_plan", "description": "Generate a raw content plan for review." },
     { "name": "vyud_generate_image", "description": "Generate an image via OpenRouter and attach it to a post's image_url." },
+    { "name": "vyud_upload_file", "description": "Upload a file and get a permanent URL to attach to a post." },
     { "name": "vyud_schedule_post", "description": "Create a single scheduled post for autoposting." },
     { "name": "vyud_schedule_week", "description": "Plan a whole week and create the scheduled posts." },
     { "name": "vyud_update_post", "description": "Edit a draft or scheduled post's content, schedule, platform, or account." },

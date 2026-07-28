@@ -22,12 +22,29 @@ Server name: `vyud_publisher_mcp`. Python 3.11+ (FastMCP, httpx, pydantic v2).
 | `vyud_inspect_api` | `GET /openapi.json` | no | usually `available:false` in prod (SPA serves root) |
 | `vyud_generate_content_plan` | `POST /api/ai/content-plan` | yes | returns raw plan for review; **costs credits** |
 | `vyud_generate_image` | `POST /api/ai/generate-image` | yes | FLUX/Gemini via OpenRouter; **costs credits**; optional `post_id` attaches it in one call |
-| `vyud_schedule_post` | `POST /api/posts/` | yes | one post, `status="scheduled"`; **Instagram posts need an image — see below** |
+| `vyud_upload_file` | `POST /api/media/upload-document` | yes | upload a file (text or local path) → permanent URL for `attachments`; free |
+| `vyud_schedule_post` | `POST /api/posts/` | yes | one post, `status="scheduled"`; optional `attachments`; **Instagram posts need an image — see below** |
 | `vyud_schedule_week` | content-plan + posts | yes | head workflow; **costs credits** when expanding |
-| `vyud_update_post` | `PATCH /api/posts/{id}` | yes | edit content/schedule/platform/account of a draft/scheduled post |
+| `vyud_update_post` | `PATCH /api/posts/{id}` | yes | edit content/schedule/platform/account/`attachments` of a draft/scheduled post |
 | `vyud_delete_post` | `DELETE /api/posts/{id}` | yes | permanently delete a draft/scheduled post; no undo |
 | `vyud_revert_post_to_draft` | `POST /api/posts/{id}/draft` | yes | pull a scheduled post back to draft, clears `scheduled_at` |
 | `vyud_publish_post_now` | `POST /api/posts/{id}/publish` | yes | publish immediately, bypassing the schedule; irreversible |
+
+### Attaching files to a post (Telegram)
+
+A post can carry files that Telegram sends as separate messages replying to the
+published post — the "промт файлом в следующем сообщении" pattern, done in one
+operation instead of by hand afterwards. Two steps:
+
+1. `vyud_upload_file(filename="llm-audit-prompt.md", text=<file contents>)` —
+   or `path=<local file>` when this server runs on the caller's machine.
+   Returns an `attachment` object ready to pass through.
+2. `vyud_schedule_post(..., attachments=[<that object>])`, or
+   `vyud_update_post(post_id=..., attachments=[...])` on an existing draft.
+
+Telegram only: the backend rejects `attachments` on any other platform with
+400, because no other provider here can send a file. Max 5 files, 20MB each.
+`vyud_update_post` replaces the whole list — pass `[]` to clear it.
 
 ### Editing and deleting posts
 

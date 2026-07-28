@@ -54,6 +54,8 @@ from datetime import date, datetime, time as dtime, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
+import pathlib
+
 import httpx
 
 try:  # Optional: load the .env next to this file, regardless of the cwd the
@@ -596,6 +598,81 @@ async def vyud_generate_image(
     return result
 
 
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Upload a file", readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True
+    )
+)
+async def vyud_upload_file(
+    filename: str,
+    text: Optional[str] = None,
+    path: Optional[str] = None,
+) -> dict[str, Any]:
+    """Upload a file and get a permanent URL. POST /api/media/upload-document (auth).
+
+    This is how a file gets attached to a post: upload it here, then pass the
+    returned ``{"url", "filename", "size"}`` in ``attachments`` on
+    ``vyud_schedule_post`` / ``vyud_update_post``. Telegram sends each
+    attachment as its own message replying to the published post — which is
+    exactly the "file in the next message" pattern posts often promise.
+
+    Pass either ``text`` (the file's contents, for something you just wrote —
+    the only form the remote connector accepts) or ``path`` (a local file,
+    stdio transport only; over the remote connector it is refused). ``filename`` is what
+    the channel displays, so give it the real name (e.g.
+    ``llm-audit-prompt.md``) — the storage key is a uuid and would otherwise
+    show up in its place. Allowed: md, txt, csv, json, pdf, doc(x), xls(x),
+    ppt(x), zip; max 20MB. Free — no credits are charged.
+    """
+    if (text is None) == (path is None):
+        return {"ok": False, "error": "pass exactly one of `text` or `path`"}
+
+    if path is not None:
+        # `path` reads the filesystem of whatever machine this process runs on.
+        # Over stdio that is the caller's own machine — fine. As the remote
+        # connector it is the server, where an authenticated caller could name
+        # any readable file (.env, keys, another tenant's data) and have it
+        # uploaded to a permanent public URL and posted into a channel. So the
+        # branch exists only on stdio.
+        if TRANSPORT != "stdio":
+            return {
+                "ok": False,
+                "error": "`path` is unavailable over the remote connector — pass the file's contents as `text`",
+            }
+        try:
+            data = pathlib.Path(path).expanduser().read_bytes()
+        except OSError as exc:
+            return {"ok": False, "error": f"could not read {path!r}: {exc}"}
+    else:
+        data = text.encode("utf-8")
+
+    url = f"{BASE_URL}{API_PREFIX}/media/upload-document"
+    client = await _get_client()
+    try:
+        resp = await client.post(
+            url,
+            files={"file": (filename, data, "application/octet-stream")},
+            headers=await _auth_headers(),
+            timeout=120.0,
+        )
+        resp.raise_for_status()
+        body = resp.json()
+    except Exception as exc:  # noqa: BLE001 - normalized below
+        return _err(_handle_api_error(exc))
+
+    return {
+        "ok": True,
+        "url": body.get("url"),
+        "filename": body.get("filename", filename),
+        "size": body.get("size", len(data)),
+        "attachment": {
+            "url": body.get("url"),
+            "filename": body.get("filename", filename),
+            "size": body.get("size", len(data)),
+        },
+    }
+
+
 # ─── Scheduling ──────────────────────────────────────────────────────────────
 
 
@@ -609,15 +686,18 @@ async def _resolve_account(account_id: str) -> dict[str, Any]:
 
 
 async def _create_scheduled_post(
-    content: str, platform: str, account_id: str, scheduled_at: str
+    content: str, platform: str, account_id: str, scheduled_at: str,
+    attachments: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
-    body = {
+    body: dict[str, Any] = {
         "content": content,
         "platform": platform,
         "account_id": account_id,
         "scheduled_at": scheduled_at,
         "status": "scheduled",  # what the scheduler picks up (with scheduled_at <= now)
     }
+    if attachments:
+        body["attachments"] = attachments
     return await _request("POST", "/posts/", json_body=body)
 
 
@@ -631,6 +711,7 @@ async def vyud_schedule_post(
     platform: str,
     account_id: str,
     scheduled_at: str,
+    attachments: Optional[list[dict[str, Any]]] = None,
     model: Optional[str] = None,  # accepted for symmetry; posts store no model field
 ) -> dict[str, Any]:
     """Create a single SCHEDULED post for autoposting. POST /api/posts/ (auth).
@@ -640,6 +721,10 @@ async def vyud_schedule_post(
     ``scheduled_at`` must be an ISO-8601 timestamp, ideally tz-aware and in the
     future (a past time fires on the next scheduler tick). The post is created
     with ``status="scheduled"``.
+
+    ``attachments`` is a list of ``{"url", "filename"}`` from
+    ``vyud_upload_file`` — files sent to the channel as separate messages after
+    the post. Telegram only (the backend 400s on any other platform), max 5.
     """
     try:
         account = await _resolve_account(account_id)
@@ -650,7 +735,7 @@ async def vyud_schedule_post(
                 "ok": False,
                 "error": f"platform mismatch: account is {account['platform']!r}, post is {platform!r}",
             }
-        post = await _create_scheduled_post(content, platform, account_id, scheduled_at)
+        post = await _create_scheduled_post(content, platform, account_id, scheduled_at, attachments)
         return {"ok": True, "post_id": post.get("id"), "status": post.get("status"), "post": post}
     except ApiError as exc:
         return _err(exc)
@@ -907,6 +992,7 @@ async def vyud_update_post(
     platform: Optional[str] = None,
     account_id: Optional[str] = None,
     image_url: Optional[str] = None,
+    attachments: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Edit a draft or scheduled post. PATCH /api/posts/{post_id} (auth).
 
@@ -917,6 +1003,11 @@ async def vyud_update_post(
     ideally tz-aware ISO-8601 timestamp (the backend 400s otherwise). To move a
     post's schedule off the calendar entirely, use ``vyud_revert_post_to_draft``
     instead (this tool cannot null a field).
+
+    ``attachments`` replaces the post's file list wholesale with entries from
+    ``vyud_upload_file`` (``{"url", "filename"}``); pass ``[]`` to clear it.
+    Telegram only, max 5 — those files go out as separate messages after the
+    published post.
     """
     body: dict[str, Any] = {}
     if content is not None:
@@ -931,8 +1022,10 @@ async def vyud_update_post(
         body["account_id"] = account_id
     if image_url is not None:
         body["image_url"] = image_url
+    if attachments is not None:
+        body["attachments"] = attachments
     if not body:
-        return {"ok": False, "error": "no fields to update — pass at least one of content/status/scheduled_at/platform/account_id/image_url"}
+        return {"ok": False, "error": "no fields to update — pass at least one of content/status/scheduled_at/platform/account_id/image_url/attachments"}
     try:
         if account_id:
             account = await _resolve_account(account_id)
