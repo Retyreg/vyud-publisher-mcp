@@ -23,9 +23,9 @@ Server name: `vyud_publisher_mcp`. Python 3.11+ (FastMCP, httpx, pydantic v2).
 | `vyud_generate_content_plan` | `POST /api/ai/content-plan` | yes | returns raw plan for review; **costs credits** |
 | `vyud_generate_image` | `POST /api/ai/generate-image` | yes | FLUX/Gemini via OpenRouter; **costs credits**; optional `post_id` attaches it in one call |
 | `vyud_upload_file` | `POST /api/media/upload-document` | yes | upload a file (text or local path) → permanent URL for `attachments`; free |
-| `vyud_schedule_post` | `POST /api/posts/` | yes | one post, `status="scheduled"`; optional `attachments`; **Instagram posts need an image — see below** |
+| `vyud_schedule_post` | `POST /api/posts/` | yes | one post, `status="scheduled"`; optional `attachments`; `title`/`slug` for **blog articles — see below**; **Instagram posts need an image — see below** |
 | `vyud_schedule_week` | content-plan + posts | yes | head workflow; **costs credits** when expanding |
-| `vyud_update_post` | `PATCH /api/posts/{id}` | yes | edit content/schedule/platform/account/`attachments` of a draft/scheduled post |
+| `vyud_update_post` | `PATCH /api/posts/{id}` | yes | edit content/schedule/platform/account/`attachments`/blog `title`/`slug` of a draft/scheduled post |
 | `vyud_delete_post` | `DELETE /api/posts/{id}` | yes | permanently delete a draft/scheduled post; no undo |
 | `vyud_revert_post_to_draft` | `POST /api/posts/{id}/draft` | yes | pull a scheduled post back to draft, clears `scheduled_at` |
 | `vyud_publish_post_now` | `POST /api/posts/{id}/publish` | yes | publish immediately, bypassing the schedule; irreversible |
@@ -45,6 +45,39 @@ operation instead of by hand afterwards. Two steps:
 Telegram only: the backend rejects `attachments` on any other platform with
 400, because no other provider here can send a file. Max 5 files, 20MB each.
 `vyud_update_post` replaces the whole list — pass `[]` to clear it.
+
+### Blog articles need a title and a slug
+
+`platform="blog"` publishes an article to the site (vatyutov.com) instead of a
+social channel, and an article has two fields a flat post has no room for: its
+headline and the slug its URL is built from. The backend keeps both in the
+post's `blog_meta` JSON and rejects a **scheduled** blog post that is missing
+either with a 400 — so pass them explicitly:
+
+```
+vyud_schedule_post(
+    content="<article body in markdown>",
+    platform="blog",
+    account_id=<blog account>,
+    scheduled_at="2026-10-01T09:00:00+03:00",
+    title="Как я перестал бояться evals",
+    slug="kak-ya-perestal-boyatsya-evals",
+)
+```
+
+- `slug` goes straight into the URL (`<site>/<locale>/blog/<slug>`): lowercase
+  latin letters, digits and single hyphens between them. Transliterate a
+  Russian title — a Cyrillic slug is rejected before the request is sent.
+  Casing is normalized for you (`My-Post` → `my-post`).
+- `vyud_update_post(post_id=..., title=..., slug=...)` **merges** into the
+  article's existing `blog_meta`, so changing only the title keeps the
+  `locale`, `excerpt` and announce-channel list stored beside it.
+- On every other platform both arguments are ignored and never sent; the tool
+  says so in a `note` on the result.
+- Other `blog_meta` fields (`locale`, `excerpt`, `cover_url`,
+  `announce_account_ids`) are not exposed here — set them in the Publisher UI.
+  `locale` defaults to the blog account's `default_locale`, and the cover comes
+  from the post's `image_url` (`vyud_generate_image` writes it).
 
 ### Editing and deleting posts
 
