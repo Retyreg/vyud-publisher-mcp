@@ -2,7 +2,7 @@
   "manifest_version": "0.2",
   "name": "vyud-publisher",
   "display_name": "VYUD Publisher",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Schedule and autopost content across your channels via VYUD Publisher (publisher.vyud.tech).",
   "long_description": "Wraps the VYUD Publisher REST API as MCP tools: list accounts and models, generate a content plan, generate/attach post images, schedule/edit/delete posts, revert to draft, publish now, and plan a whole week. Auto-logs in with your Publisher email + password (entered at install, stored by the OS keychain) and refreshes the access token itself.",
   "author": {
