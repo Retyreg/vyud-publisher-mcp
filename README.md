@@ -232,6 +232,12 @@ connector with OAuth; the discovery endpoints
 (`/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource`)
 and DCR (`/register`) mean no manual client ID/secret entry is needed.
 
+After a redeploy + restart, a client that is already connected keeps the **tool
+schema it fetched when it connected** — new parameters do not appear until the
+connector is reconnected (or a new session starts). The server accepts them
+straight away, so verify a deploy with a live call, never by looking at the
+schema.
+
 ## Example: plan and schedule a week
 
 > "Use `vyud_list_accounts` to find my Telegram channel, then
