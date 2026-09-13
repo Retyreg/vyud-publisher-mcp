@@ -49,6 +49,7 @@ import base64
 import json
 import math
 import os
+import re
 import time
 from datetime import date, datetime, time as dtime, timedelta
 from typing import Any, Optional
@@ -570,6 +571,30 @@ async def vyud_upload_file(
     }
 
 
+# ─── Blog articles (platform="blog") ─────────────────────────────────────────
+# An article carries two fields a flat social post has no room for: its
+# headline and the slug its URL is built from (``/{locale}/blog/{slug}``). The
+# backend keeps both in the post's ``blog_meta`` JSON and refuses to *schedule*
+# a blog post that is missing either — see ``_require_blog_meta`` in
+# backend/routers/posts.py of Retyreg/VYUD-AI-Scheduler.
+
+# The same shape the backend enforces: lowercase latin, digits, single hyphens
+# between them. Checked here as well so a Cyrillic or Title-Cased slug comes
+# back as a pointed message instead of a 400 round-trip.
+BLOG_SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+
+def _blog_slug_error(slug: str) -> Optional[str]:
+    """Why ``slug`` can't be used in an article URL, or None if it can."""
+    if not BLOG_SLUG_RE.match(slug):
+        return (
+            f"slug {slug!r} can't go in an article URL: lowercase latin letters, digits "
+            "and single hyphens between them (e.g. 'kak-ya-perestal-boyatsya-evals'). "
+            "Transliterate a Russian title rather than passing it through."
+        )
+    return None
+
+
 # ─── Scheduling ──────────────────────────────────────────────────────────────
 
 
@@ -585,6 +610,7 @@ async def _resolve_account(account_id: str) -> dict[str, Any]:
 async def _create_scheduled_post(
     content: str, platform: str, account_id: str, scheduled_at: str,
     attachments: Optional[list[dict[str, Any]]] = None,
+    blog_meta: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "content": content,
@@ -595,6 +621,10 @@ async def _create_scheduled_post(
     }
     if attachments:
         body["attachments"] = attachments
+    # Only ever set for platform="blog"; every other platform ignores the
+    # column, and sending it would be noise in their rows.
+    if blog_meta:
+        body["blog_meta"] = blog_meta
     return await _request("POST", "/posts/", json_body=body)
 
 
@@ -609,6 +639,8 @@ async def vyud_schedule_post(
     account_id: str,
     scheduled_at: str,
     attachments: Optional[list[dict[str, Any]]] = None,
+    title: Optional[str] = None,
+    slug: Optional[str] = None,
     model: Optional[str] = None,  # accepted for symmetry; posts store no model field
 ) -> dict[str, Any]:
     """Create a single SCHEDULED post for autoposting. POST /api/posts/ (auth).
@@ -622,6 +654,14 @@ async def vyud_schedule_post(
     ``attachments`` is a list of ``{"url", "filename"}`` from
     ``vyud_upload_file`` — files sent to the channel as separate messages after
     the post. Telegram only (the backend 400s on any other platform), max 5.
+
+    ``title`` and ``slug`` are for ``platform="blog"`` only, and there BOTH are
+    required: they become the article's headline and its URL
+    (``<site>/<locale>/blog/<slug>``), and the backend rejects a scheduled blog
+    post without them. ``content`` is the article body in markdown. ``slug``
+    must be lowercase latin letters, digits and single hyphens — transliterate
+    a Russian title instead of passing it through. On every other platform both
+    arguments are ignored and never sent.
     """
     try:
         account = await _resolve_account(account_id)
@@ -632,8 +672,35 @@ async def vyud_schedule_post(
                 "ok": False,
                 "error": f"platform mismatch: account is {account['platform']!r}, post is {platform!r}",
             }
-        post = await _create_scheduled_post(content, platform, account_id, scheduled_at, attachments)
-        return {"ok": True, "post_id": post.get("id"), "status": post.get("status"), "post": post}
+        blog_meta: Optional[dict[str, Any]] = None
+        note: Optional[str] = None
+        if platform == "blog":
+            title_s = (title or "").strip()
+            slug_s = (slug or "").strip().lower()
+            missing = [name for name, value in (("title", title_s), ("slug", slug_s)) if not value]
+            if missing:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"a blog article needs {' and '.join(missing)} — the backend rejects a "
+                        "scheduled blog post without both, since they are its headline and its URL"
+                    ),
+                }
+            slug_err = _blog_slug_error(slug_s)
+            if slug_err:
+                return {"ok": False, "error": slug_err}
+            blog_meta = {"title": title_s, "slug": slug_s}
+        elif title is not None or slug is not None:
+            # Say so rather than dropping them silently — on a Telegram or VK
+            # post they have nowhere to go.
+            note = f"title/slug are blog-only and were ignored for platform {platform!r}"
+        post = await _create_scheduled_post(
+            content, platform, account_id, scheduled_at, attachments, blog_meta
+        )
+        result = {"ok": True, "post_id": post.get("id"), "status": post.get("status"), "post": post}
+        if note:
+            result["note"] = note
+        return result
     except ApiError as exc:
         return _err(exc)
 
@@ -893,6 +960,8 @@ async def vyud_update_post(
     account_id: Optional[str] = None,
     image_url: Optional[str] = None,
     attachments: Optional[list[dict[str, Any]]] = None,
+    title: Optional[str] = None,
+    slug: Optional[str] = None,
 ) -> dict[str, Any]:
     """Edit a draft or scheduled post. PATCH /api/posts/{post_id} (auth).
 
@@ -908,6 +977,13 @@ async def vyud_update_post(
     ``vyud_upload_file`` (``{"url", "filename"}``); pass ``[]`` to clear it.
     Telegram only, max 5 — those files go out as separate messages after the
     published post.
+
+    ``title`` and ``slug`` apply only to a ``blog`` post — either one already on
+    that platform, or one this same call moves to it via ``platform="blog"``.
+    They are merged into the post's existing ``blog_meta``, so changing just the
+    title keeps the locale, excerpt and announce list stored beside it. On any
+    other platform both are ignored. ``slug`` must be lowercase latin letters,
+    digits and single hyphens.
     """
     body: dict[str, Any] = {}
     if content is not None:
@@ -924,8 +1000,8 @@ async def vyud_update_post(
         body["image_url"] = image_url
     if attachments is not None:
         body["attachments"] = attachments
-    if not body:
-        return {"ok": False, "error": "no fields to update — pass at least one of content/status/scheduled_at/platform/account_id/image_url/attachments"}
+    if not body and title is None and slug is None:
+        return {"ok": False, "error": "no fields to update — pass at least one of content/status/scheduled_at/platform/account_id/image_url/attachments/title/slug"}
     try:
         if account_id:
             account = await _resolve_account(account_id)
@@ -937,8 +1013,38 @@ async def vyud_update_post(
                     "ok": False,
                     "error": f"platform mismatch: account is {account['platform']!r}, post is {check_platform!r}",
                 }
+        note: Optional[str] = None
+        if title is not None or slug is not None:
+            # Which platform the post ends up on decides whether these mean
+            # anything — the one this call sets, else the one it already has.
+            current = await _request("GET", f"/posts/{post_id}") or {}
+            effective_platform = platform or current.get("platform")
+            if effective_platform == "blog":
+                # PATCH replaces blog_meta wholesale (it is one jsonb column),
+                # so send the merged object, not just the changed keys —
+                # otherwise a title edit would drop locale/excerpt/announce_*.
+                meta = dict(current.get("blog_meta") or {})
+                if title is not None:
+                    meta["title"] = title.strip()
+                if slug is not None:
+                    slug_s = slug.strip().lower()
+                    slug_err = _blog_slug_error(slug_s)
+                    if slug_err:
+                        return {"ok": False, "error": slug_err}
+                    meta["slug"] = slug_s
+                body["blog_meta"] = meta
+            else:
+                note = (
+                    "title/slug are blog-only and were ignored "
+                    f"(the post's platform is {effective_platform!r})"
+                )
+                if not body:
+                    return {"ok": False, "error": note + " — nothing left to update"}
         post = await _request("PATCH", f"/posts/{post_id}", json_body=body)
-        return {"ok": True, "post_id": post.get("id"), "status": post.get("status"), "post": post}
+        result = {"ok": True, "post_id": post.get("id"), "status": post.get("status"), "post": post}
+        if note:
+            result["note"] = note
+        return result
     except ApiError as exc:
         return _err(exc)
 
