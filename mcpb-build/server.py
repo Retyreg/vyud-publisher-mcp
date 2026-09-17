@@ -1144,9 +1144,10 @@ async def vyud_bulk_archive(
     Built for one job: sweeping the tail of a single broken account (e.g. 21
     VK posts that all died on "wall is closed") in one call instead of 21.
     ``before_date`` is an ISO date/datetime (``2026-08-13`` or
-    ``2026-08-13T00:00:00Z``); posts with ``scheduled_at`` strictly before
-    it qualify. ``status`` defaults to ``failed``; ``draft`` is the only
-    other value accepted. Returns the ids actually archived — keep that list,
+    ``2026-08-13T00:00:00Z``). For ``failed`` posts it is compared against
+    ``scheduled_at`` (the slot that died); for ``draft`` against
+    ``created_at`` — drafts usually have no ``scheduled_at``. ``status``
+    defaults to ``failed``; ``draft`` is the only other value accepted. Returns the ids actually archived — keep that list,
     it is the audit trail. Deliberately no "archive everything" form:
     writing content off is a per-account human decision, so confirm the
     account and cut-off with the caller first.
