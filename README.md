@@ -27,7 +27,9 @@ Server name: `vyud_publisher_mcp`. Python 3.11+ (FastMCP, httpx, pydantic v2).
 | `vyud_schedule_week` | content-plan + posts | yes | head workflow; **costs credits** when expanding |
 | `vyud_update_post` | `PATCH /api/posts/{id}` | yes | edit content/schedule/platform/account/`attachments`/blog `title`/`slug` of a draft/scheduled post |
 | `vyud_delete_post` | `DELETE /api/posts/{id}` | yes | permanently delete a draft/scheduled post; no undo |
-| `vyud_revert_post_to_draft` | `POST /api/posts/{id}/draft` | yes | pull a scheduled post back to draft, clears `scheduled_at` |
+| `vyud_revert_post_to_draft` | `POST /api/posts/{id}/draft` | yes | bring a scheduled / **failed** / archived post back to draft; clears `scheduled_at` and retry state |
+| `vyud_archive_post` | `POST /api/posts/{id}/archive` | yes | write a failed/draft post off: `status=archived`, row kept, hidden from the default list; reversible via revert-to-draft |
+| `vyud_bulk_archive` | `POST /api/posts/bulk-archive` | yes | archive one account's `failed` posts scheduled before a cut-off; returns the archived ids |
 | `vyud_publish_post_now` | `POST /api/posts/{id}/publish` | yes | publish immediately, bypassing the schedule; irreversible |
 
 ### Attaching files to a post (Telegram)

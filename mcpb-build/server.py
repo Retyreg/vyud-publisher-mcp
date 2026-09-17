@@ -278,12 +278,26 @@ def _err(exc: ApiError) -> dict[str, Any]:
     annotations=ToolAnnotations(title="Publisher health", readOnlyHint=True, openWorldHint=True)
 )
 async def vyud_health() -> dict[str, Any]:
-    """Check the Publisher API is up. GET /health (no auth required)."""
+    """Check the Publisher API is up, plus the caller's queue counters.
+
+    GET /health (no auth) and, best-effort, GET /api/posts/stats (auth):
+    ``queue.counts`` per status and ``queue.failed_by_account`` so one broken
+    account (a closed VK wall, an expired token) is visible as a single loud
+    number rather than smeared across the failed total. Archived posts are
+    counted under their own key, never inside ``failed``. If the stats call
+    fails (e.g. auth), health is still reported and ``queue`` carries the
+    error instead.
+    """
     try:
         data = await _request("GET", "/health", prefixed=False)
-        return {"ok": True, **(data if isinstance(data, dict) else {"data": data})}
     except ApiError as exc:
         return _err(exc)
+    result: dict[str, Any] = {"ok": True, **(data if isinstance(data, dict) else {"data": data})}
+    try:
+        result["queue"] = await _request("GET", "/posts/stats")
+    except ApiError as exc:
+        result["queue"] = {"error": exc.detail, "status": exc.status}
+    return result
 
 
 @mcp.tool(
@@ -343,7 +357,8 @@ async def vyud_list_posts(
     The backend filters by ``status``/``platform`` only (no server-side
     pagination), so ``limit``/``offset`` are applied client-side here.
     ``status`` is one of draft / scheduled / publishing / published / retrying /
-    failed.
+    failed / archived. Archived posts are hidden unless you ask for
+    ``status="archived"`` explicitly — they are written off, not queued.
     """
     params: dict[str, Any] = {}
     if status:
@@ -1075,15 +1090,79 @@ async def vyud_delete_post(post_id: str) -> dict[str, Any]:
     )
 )
 async def vyud_revert_post_to_draft(post_id: str) -> dict[str, Any]:
-    """Pull a scheduled post off the calendar back into draft. POST /api/posts/{post_id}/draft (auth).
+    """Bring a scheduled, failed or archived post back to draft. POST /api/posts/{post_id}/draft (auth).
 
     Sets ``status="draft"`` and clears ``scheduled_at`` so the scheduler will
-    never pick it up, without deleting the content. Only works on posts still
-    ``draft``/``scheduled``; a claimed/sent post 409s.
+    never pick it up, without deleting the content. For a ``failed`` post it
+    also resets ``retry_count``/``next_retry_at``/``last_error`` — the text
+    comes back as a fresh draft, not attempt four of a dead schedule. This is
+    the only way out of ``archived`` too. A ``publishing``/``published``/
+    ``retrying`` post 409s.
     """
     try:
         post = await _request("POST", f"/posts/{post_id}/draft")
         return {"ok": True, "post_id": post.get("id"), "status": post.get("status"), "post": post}
+    except ApiError as exc:
+        return _err(exc)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Archive a post", readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True
+    )
+)
+async def vyud_archive_post(post_id: str) -> dict[str, Any]:
+    """Write a failed or draft post off without deleting it. POST /api/posts/{post_id}/archive (auth).
+
+    Only ``status`` changes to ``archived``; the row, its text and its error
+    history stay. Archived posts leave the default ``vyud_list_posts`` feed
+    and the queue counters, and the scheduler never touches them. Reversible
+    via ``vyud_revert_post_to_draft``. Prefer this over ``vyud_delete_post``
+    for a failed post — the text is an asset, deletion is not undoable.
+    Other statuses (scheduled/published/retrying/publishing) 409.
+    """
+    try:
+        post = await _request("POST", f"/posts/{post_id}/archive")
+        return {"ok": True, "post_id": post.get("id"), "status": post.get("status"), "post": post}
+    except ApiError as exc:
+        return _err(exc)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Bulk-archive one account's failed tail",
+        readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True,
+    )
+)
+async def vyud_bulk_archive(
+    account_id: str,
+    before_date: str,
+    status: str = "failed",
+) -> dict[str, Any]:
+    """Archive every ``status`` post of one account scheduled before a cut-off. POST /api/posts/bulk-archive (auth).
+
+    Built for one job: sweeping the tail of a single broken account (e.g. 21
+    VK posts that all died on "wall is closed") in one call instead of 21.
+    ``before_date`` is an ISO date/datetime (``2026-08-13`` or
+    ``2026-08-13T00:00:00Z``); posts with ``scheduled_at`` strictly before
+    it qualify. ``status`` defaults to ``failed``; ``draft`` is the only
+    other value accepted. Returns the ids actually archived — keep that list,
+    it is the audit trail. Deliberately no "archive everything" form:
+    writing content off is a per-account human decision, so confirm the
+    account and cut-off with the caller first.
+    """
+    body = {"account_id": account_id, "before": before_date, "status": status}
+    try:
+        data = await _request("POST", "/posts/bulk-archive", json_body=body)
+        ids = (data or {}).get("archived", [])
+        return {
+            "ok": True,
+            "account_id": account_id,
+            "before": before_date,
+            "status": status,
+            "count": len(ids),
+            "archived": ids,
+        }
     except ApiError as exc:
         return _err(exc)
 
