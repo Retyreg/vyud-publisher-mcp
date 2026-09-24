@@ -4,7 +4,7 @@
   "display_name": "VYUD Publisher",
   "version": "1.6.0",
   "description": "Schedule and autopost content across your channels via VYUD Publisher (publisher.vyud.tech).",
-  "long_description": "Wraps the VYUD Publisher REST API as MCP tools: list accounts and models, generate a content plan, generate/attach post images, schedule/edit/delete posts, revert to draft, archive stale/failed posts, publish now, and plan a whole week. Auto-logs in with your Publisher email + password (entered at install, stored by the OS keychain) and refreshes the access token itself.",
+  "long_description": "Wraps the VYUD Publisher REST API as MCP tools: list accounts and models, generate a content plan, generate/attach post images, schedule/edit/delete posts, revert to draft, archive stale/failed posts, publish now, plan a whole week, and read own Telegram channel analytics (subscribers and per-post views from Publisher's MTProto collector). Auto-logs in with your Publisher email + password (entered at install, stored by the OS keychain) and refreshes the access token itself.",
   "author": {
     "name": "VYUD AI"
   },

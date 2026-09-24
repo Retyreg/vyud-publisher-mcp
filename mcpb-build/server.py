@@ -584,7 +584,9 @@ async def vyud_post_stats(
 
     ``since``: YYYY-MM-DD or ISO-8601, default 7 days ago (filters by publish
     date). ``channel``: one username without '@'. ``post_ids``: Publisher post
-    ids — return only those posts. Read-only — safe for scheduled runs.
+    ids — return only those posts; without an explicit ``since`` the whole
+    history is searched, not just the last week. Read-only — safe for
+    scheduled runs.
     """
     params: dict[str, Any] = {"limit": limit}
     if since:
