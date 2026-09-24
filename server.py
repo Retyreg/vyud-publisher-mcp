@@ -394,6 +394,13 @@ async def vyud_health() -> dict[str, Any]:
     counted under their own key, never inside ``failed``. If the stats call
     fails (e.g. auth), health is still reported and ``queue`` carries the
     error instead.
+
+    Also best-effort: ``tg_stats`` — the Telegram stats collector's liveness
+    (GET /api/analytics/tg/status). ``tg_stats.last_capture_at`` is the last
+    successful MTProto collection; ``tg_stats.stale=true`` plus a ``warning``
+    means no collection for over 24h (timer vyud-tg-stats on the VPS is dead,
+    or the Telethon session needs a re-login — see docs/tg-stats-collector.md
+    in the backend repo).
     """
     try:
         data = await _request("GET", "/health", prefixed=False)
@@ -404,6 +411,10 @@ async def vyud_health() -> dict[str, Any]:
         result["queue"] = await _request("GET", "/posts/stats")
     except ApiError as exc:
         result["queue"] = {"error": exc.detail, "status": exc.status}
+    try:
+        result["tg_stats"] = await _request("GET", "/analytics/tg/status")
+    except ApiError as exc:
+        result["tg_stats"] = {"error": exc.detail, "status": exc.status}
     return result
 
 
@@ -514,6 +525,79 @@ async def vyud_inspect_api() -> dict[str, Any]:
         "note": "OpenAPI not exposed by this deployment (SPA serves root). "
         "Contract is documented in server.py.",
     }
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Telegram channel stats", readOnlyHint=True, openWorldHint=True
+    )
+)
+async def vyud_channel_stats(
+    channels: Optional[list[str]] = None,
+    since: Optional[str] = None,
+) -> dict[str, Any]:
+    """Own Telegram channel analytics: subscribers and views over a period.
+
+    GET /api/analytics/tg/channels (auth). Data comes from Publisher's own
+    MTProto collector (timer vyud-tg-stats, every 6h) — not from t.me previews
+    or TGStat, so it is fresh and covers posts published outside Publisher too.
+
+    Per channel: ``subscribers_start`` / ``subscribers_end`` (first/last
+    snapshot inside the period), ``subscribers_delta``, ``posts_in_period``,
+    ``views_sum`` / ``forwards_sum`` / ``reactions_sum`` over the freshest
+    measurement of each post published in the period.
+
+    ``since``: YYYY-MM-DD or ISO-8601, default 7 days ago. ``channels``:
+    usernames without '@' (e.g. ["vyud_ai"]), default all collected channels.
+    Read-only — safe for scheduled/unattended runs.
+    """
+    params: dict[str, Any] = {}
+    if since:
+        params["since"] = since
+    if channels:
+        params["channels"] = ",".join(channels)
+    try:
+        data = await _request("GET", "/analytics/tg/channels", params=params or None)
+        return {"ok": True, **(data if isinstance(data, dict) else {"data": data})}
+    except ApiError as exc:
+        return _err(exc)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Telegram post stats", readOnlyHint=True, openWorldHint=True
+    )
+)
+async def vyud_post_stats(
+    since: Optional[str] = None,
+    channel: Optional[str] = None,
+    post_ids: Optional[list[str]] = None,
+    limit: int = 200,
+) -> dict[str, Any]:
+    """Per-post Telegram metrics: views, forwards, replies, reactions.
+
+    GET /api/analytics/tg/posts (auth). Each post carries its latest
+    measurement from the MTProto collector, a ``link`` (t.me/...), and —
+    when it was published through Publisher — its ``post_id`` (matched via
+    the account's channel and ``platform_post_id``; null for posts made
+    outside Publisher).
+
+    ``since``: YYYY-MM-DD or ISO-8601, default 7 days ago (filters by publish
+    date). ``channel``: one username without '@'. ``post_ids``: Publisher post
+    ids — return only those posts. Read-only — safe for scheduled runs.
+    """
+    params: dict[str, Any] = {"limit": limit}
+    if since:
+        params["since"] = since
+    if channel:
+        params["channel"] = channel
+    if post_ids:
+        params["post_ids"] = ",".join(post_ids)
+    try:
+        data = await _request("GET", "/analytics/tg/posts", params=params)
+        return {"ok": True, **(data if isinstance(data, dict) else {"data": data})}
+    except ApiError as exc:
+        return _err(exc)
 
 
 # ─── Generation ──────────────────────────────────────────────────────────────

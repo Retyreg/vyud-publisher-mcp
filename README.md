@@ -20,6 +20,8 @@ Server name: `vyud_publisher_mcp`. Python 3.11+ (FastMCP, httpx, pydantic v2).
 | `vyud_list_accounts` | `GET /api/accounts/` | yes | `id` + `platform` of channels |
 | `vyud_list_posts` | `GET /api/posts/` | yes | client-side `limit`/`offset`, `status`/`platform` filters |
 | `vyud_inspect_api` | `GET /openapi.json` | no | usually `available:false` in prod (SPA serves root) |
+| `vyud_channel_stats` | `GET /api/analytics/tg/channels` | yes | own MTProto collector: subscribers begin/end/Δ, posts + views per period |
+| `vyud_post_stats` | `GET /api/analytics/tg/posts` | yes | per-post views/forwards/replies/reactions, `t.me` link, Publisher `post_id` when matched |
 | `vyud_generate_content_plan` | `POST /api/ai/content-plan` | yes | returns raw plan for review; **costs credits** |
 | `vyud_generate_image` | `POST /api/ai/generate-image` | yes | FLUX/Gemini via OpenRouter; **costs credits**; optional `post_id` attaches it in one call |
 | `vyud_upload_file` | `POST /api/media/upload-document` | yes | upload a file (text or local path) → permanent URL for `attachments`; free |

@@ -69,6 +69,8 @@ except Exception:  # pragma: no cover - dotenv is optional
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, RedirectResponse
 
 # ─── Configuration (secrets only via env, never hardcoded) ───────────────────
 
@@ -89,7 +91,112 @@ SESSION_FILE = os.getenv("VYUD_SESSION_FILE") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), ".supabase_session.json"
 )
 
-mcp = FastMCP("vyud_publisher_mcp")
+# ─── Transport ─────────────────────────────────────────────────────────────
+# Default is stdio (Code/Desktop-chat, unchanged). Set
+# VYUD_MCP_TRANSPORT=streamable-http to run this as the public remote MCP
+# connector instead, behind a reverse proxy that terminates TLS.
+# VYUD_MCP_PUBLIC_URL is the externally-visible https:// origin (used as the
+# OAuth issuer/resource identifiers) — NOT the same thing as
+# VYUD_PUBLISHER_BASE_URL, which is the Publisher API this server wraps.
+TRANSPORT = os.getenv("VYUD_MCP_TRANSPORT", "stdio")
+MCP_HOST = os.getenv("VYUD_MCP_HOST", "127.0.0.1")
+MCP_PORT = int(os.getenv("VYUD_MCP_PORT", "8000"))
+MCP_PUBLIC_URL = os.getenv("VYUD_MCP_PUBLIC_URL", "").rstrip("/")
+
+LOGIN_FORM = """<!doctype html>
+<html><head><meta charset="utf-8"><title>VYUD Publisher — Sign in</title>
+<style>
+body{{font-family:system-ui,sans-serif;background:#0b0d12;color:#e6e6e6;display:flex;
+     align-items:center;justify-content:center;height:100vh;margin:0}}
+form{{background:#151822;padding:2rem 2.5rem;border-radius:12px;width:320px;
+     box-shadow:0 8px 24px rgba(0,0,0,.4)}}
+h1{{font-size:1.05rem;margin:0 0 1.2rem;font-weight:600}}
+label{{display:block;font-size:.85rem;margin:.8rem 0 .3rem;color:#9aa4b2}}
+input{{width:100%;padding:.6rem .7rem;border-radius:8px;border:1px solid #2a2f3a;
+      background:#0e1117;color:#e6e6e6;box-sizing:border-box;font-size:.95rem}}
+button{{width:100%;margin-top:1.4rem;padding:.7rem;border:0;border-radius:8px;
+       background:#5b8def;color:#fff;font-size:.95rem;cursor:pointer}}
+.err{{color:#f97066;font-size:.85rem;margin-top:.8rem}}
+</style></head><body>
+<form method="post" action="/login?session={session}">
+<h1>VYUD Publisher — sign in to authorize this connector</h1>
+<label>Email</label><input type="email" name="email" required autofocus>
+<label>Password</label><input type="password" name="password" required>
+{error}
+<button type="submit">Sign in</button>
+</form></body></html>"""
+
+EXPIRED_HTML = "<h1>Link expired</h1><p>Start adding the connector again in Claude.</p>"
+
+if TRANSPORT == "streamable-http":
+    if not MCP_PUBLIC_URL:
+        raise RuntimeError("VYUD_MCP_PUBLIC_URL is required when VYUD_MCP_TRANSPORT=streamable-http")
+    if not VYUD_EMAIL:
+        raise RuntimeError("VYUD_EMAIL is required when VYUD_MCP_TRANSPORT=streamable-http (it gates the OAuth login)")
+
+    from urllib.parse import urlparse
+
+    from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from oauth_provider import VyudOAuthProvider
+
+    _public_host = urlparse(MCP_PUBLIC_URL).netloc  # e.g. "publisher-mcp.vyud.tech" (no port -> https default)
+
+    oauth_provider = VyudOAuthProvider(
+        db_path=os.getenv(
+            "VYUD_MCP_OAUTH_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "oauth.sqlite3")
+        ),
+        publisher_base_url=BASE_URL,
+        owner_email=VYUD_EMAIL,
+    )
+
+    mcp = FastMCP(
+        "vyud_publisher_mcp",
+        host=MCP_HOST,
+        port=MCP_PORT,
+        auth_server_provider=oauth_provider,
+        auth=AuthSettings(
+            issuer_url=MCP_PUBLIC_URL,
+            resource_server_url=MCP_PUBLIC_URL,
+            client_registration_options=ClientRegistrationOptions(enabled=True, default_scopes=["publisher"]),
+            revocation_options=RevocationOptions(enabled=True),
+        ),
+        # The default DNS-rebinding guard only allows Host: 127.0.0.1 — but
+        # requests arrive through the reverse proxy with the public Host
+        # header, so it must be explicitly allow-listed here.
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=[_public_host, MCP_HOST + ":*"],
+            allowed_origins=[MCP_PUBLIC_URL],
+        ),
+    )
+
+    @mcp.custom_route("/login", methods=["GET", "POST"])
+    async def login(request: Request):
+        session_id = request.query_params.get("session", "")
+        pending = oauth_provider.peek_pending(session_id)
+        if pending is None:
+            return HTMLResponse(EXPIRED_HTML, status_code=400)
+
+        if request.method == "GET":
+            return HTMLResponse(LOGIN_FORM.format(session=session_id, error=""))
+
+        form = await request.form()
+        email = (form.get("email") or "").strip()
+        password = form.get("password") or ""
+        if not await oauth_provider.verify_owner_login(email, password):
+            return HTMLResponse(
+                LOGIN_FORM.format(session=session_id, error='<p class="err">Invalid email or password.</p>'),
+                status_code=401,
+            )
+        redirect_url = oauth_provider.complete_login(session_id, subject=email)
+        if redirect_url is None:
+            return HTMLResponse(EXPIRED_HTML, status_code=400)
+        return RedirectResponse(redirect_url, status_code=302)
+
+else:
+    mcp = FastMCP("vyud_publisher_mcp")
 
 # Shared async client, created lazily so import never does network/IO.
 _client: Optional[httpx.AsyncClient] = None
@@ -287,6 +394,13 @@ async def vyud_health() -> dict[str, Any]:
     counted under their own key, never inside ``failed``. If the stats call
     fails (e.g. auth), health is still reported and ``queue`` carries the
     error instead.
+
+    Also best-effort: ``tg_stats`` — the Telegram stats collector's liveness
+    (GET /api/analytics/tg/status). ``tg_stats.last_capture_at`` is the last
+    successful MTProto collection; ``tg_stats.stale=true`` plus a ``warning``
+    means no collection for over 24h (timer vyud-tg-stats on the VPS is dead,
+    or the Telethon session needs a re-login — see docs/tg-stats-collector.md
+    in the backend repo).
     """
     try:
         data = await _request("GET", "/health", prefixed=False)
@@ -297,6 +411,10 @@ async def vyud_health() -> dict[str, Any]:
         result["queue"] = await _request("GET", "/posts/stats")
     except ApiError as exc:
         result["queue"] = {"error": exc.detail, "status": exc.status}
+    try:
+        result["tg_stats"] = await _request("GET", "/analytics/tg/status")
+    except ApiError as exc:
+        result["tg_stats"] = {"error": exc.detail, "status": exc.status}
     return result
 
 
@@ -409,6 +527,79 @@ async def vyud_inspect_api() -> dict[str, Any]:
     }
 
 
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Telegram channel stats", readOnlyHint=True, openWorldHint=True
+    )
+)
+async def vyud_channel_stats(
+    channels: Optional[list[str]] = None,
+    since: Optional[str] = None,
+) -> dict[str, Any]:
+    """Own Telegram channel analytics: subscribers and views over a period.
+
+    GET /api/analytics/tg/channels (auth). Data comes from Publisher's own
+    MTProto collector (timer vyud-tg-stats, every 6h) — not from t.me previews
+    or TGStat, so it is fresh and covers posts published outside Publisher too.
+
+    Per channel: ``subscribers_start`` / ``subscribers_end`` (first/last
+    snapshot inside the period), ``subscribers_delta``, ``posts_in_period``,
+    ``views_sum`` / ``forwards_sum`` / ``reactions_sum`` over the freshest
+    measurement of each post published in the period.
+
+    ``since``: YYYY-MM-DD or ISO-8601, default 7 days ago. ``channels``:
+    usernames without '@' (e.g. ["vyud_ai"]), default all collected channels.
+    Read-only — safe for scheduled/unattended runs.
+    """
+    params: dict[str, Any] = {}
+    if since:
+        params["since"] = since
+    if channels:
+        params["channels"] = ",".join(channels)
+    try:
+        data = await _request("GET", "/analytics/tg/channels", params=params or None)
+        return {"ok": True, **(data if isinstance(data, dict) else {"data": data})}
+    except ApiError as exc:
+        return _err(exc)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Telegram post stats", readOnlyHint=True, openWorldHint=True
+    )
+)
+async def vyud_post_stats(
+    since: Optional[str] = None,
+    channel: Optional[str] = None,
+    post_ids: Optional[list[str]] = None,
+    limit: int = 200,
+) -> dict[str, Any]:
+    """Per-post Telegram metrics: views, forwards, replies, reactions.
+
+    GET /api/analytics/tg/posts (auth). Each post carries its latest
+    measurement from the MTProto collector, a ``link`` (t.me/...), and —
+    when it was published through Publisher — its ``post_id`` (matched via
+    the account's channel and ``platform_post_id``; null for posts made
+    outside Publisher).
+
+    ``since``: YYYY-MM-DD or ISO-8601, default 7 days ago (filters by publish
+    date). ``channel``: one username without '@'. ``post_ids``: Publisher post
+    ids — return only those posts. Read-only — safe for scheduled runs.
+    """
+    params: dict[str, Any] = {"limit": limit}
+    if since:
+        params["since"] = since
+    if channel:
+        params["channel"] = channel
+    if post_ids:
+        params["post_ids"] = ",".join(post_ids)
+    try:
+        data = await _request("GET", "/analytics/tg/posts", params=params)
+        return {"ok": True, **(data if isinstance(data, dict) else {"data": data})}
+    except ApiError as exc:
+        return _err(exc)
+
+
 # ─── Generation ──────────────────────────────────────────────────────────────
 
 
@@ -419,7 +610,7 @@ async def vyud_inspect_api() -> dict[str, Any]:
 )
 async def vyud_generate_content_plan(
     topic: str,
-    days: int = 7,
+    days: int = 7,  # accepted for compatibility, ignored — see docstring
     platform: str = "telegram",
     model: str = "llama-3.3-70b-versatile",
     language: str = "ru",
@@ -434,12 +625,14 @@ async def vyud_generate_content_plan(
 
     Auth required; this *costs credits* on the Publisher side: a flat 7 credits
     per plan (one per day of the week it returns), unless the user has their own
-    provider key. ``days`` is accepted only for backwards compatibility and is
-    IGNORED — it is not sent to the API. Returns the raw plan for review — does
-    NOT create any posts. Each plan item typically
-    carries ``day, weekday, format, topic, hook, outline, cta, hashtags`` but
-    the exact shape is LLM/prompt-driven; check ``is_json`` before relying on
-    structure.
+    provider key. Returns the raw plan for review — does NOT create any posts.
+    Each plan item typically carries ``day, weekday, format, topic, hook,
+    outline, cta, hashtags`` but the exact shape is LLM/prompt-driven; check
+    ``is_json`` before relying on structure.
+
+    ``days`` is accepted only for backwards compatibility and is IGNORED — it
+    is not sent to the API. Asking for 30 days does not produce 30 days, and
+    (since 2026-07-28) no longer costs 30 credits either.
     """
     body = {
         "topic": topic,
@@ -547,7 +740,7 @@ async def vyud_upload_file(
         # any readable file (.env, keys, another tenant's data) and have it
         # uploaded to a permanent public URL and posted into a channel. So the
         # branch exists only on stdio.
-        if os.getenv("VYUD_MCP_TRANSPORT", "stdio") != "stdio":
+        if TRANSPORT != "stdio":
             return {
                 "ok": False,
                 "error": "`path` is unavailable over the remote connector — pass the file's contents as `text`",
@@ -817,7 +1010,12 @@ async def vyud_schedule_week(
       * ``items``: a ready list of ``{content, platform?, account_id?}`` dicts.
       * ``topic``: the Publisher generates a content plan, then each day is
         turned into post text (``expand=True`` uses the LLM; ``False`` composes
-        locally from the plan fields) — this costs Publisher credits.
+        locally from the plan fields) — this costs Publisher credits: a flat 7
+        for the plan, plus one per expanded post.
+
+    In ``topic`` mode the generated plan is always a fixed 7-day week — ``days``
+    does not change that. ``days`` controls only how the resulting posts are
+    spread across the schedule (see the slot rule below).
 
     ``account_id`` is required (the autopost channel) and its platform must
     match ``platform``. Posts are spread across the week one-time-slot-per-day
@@ -1188,4 +1386,4 @@ async def vyud_publish_post_now(post_id: str) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    mcp.run()
+    mcp.run(transport=TRANSPORT)
