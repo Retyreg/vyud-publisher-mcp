@@ -2,9 +2,9 @@
   "manifest_version": "0.2",
   "name": "vyud-publisher",
   "display_name": "VYUD Publisher",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Schedule and autopost content across your channels via VYUD Publisher (publisher.vyud.tech).",
-  "long_description": "Wraps the VYUD Publisher REST API as MCP tools: list accounts and models, generate a content plan, generate/attach post images, schedule/edit/delete posts, revert to draft, archive stale/failed posts, publish now, and plan a whole week. Auto-logs in with your Publisher email + password (entered at install, stored by the OS keychain) and refreshes the access token itself.",
+  "long_description": "Wraps the VYUD Publisher REST API as MCP tools: list accounts and models, generate a content plan, generate/attach post images, schedule/edit/delete posts, revert to draft, archive stale/failed posts, publish now, plan a whole week, and read own Telegram channel analytics (subscribers and per-post views from Publisher's MTProto collector). Auto-logs in with your Publisher email + password (entered at install, stored by the OS keychain) and refreshes the access token itself.",
   "author": {
     "name": "VYUD AI"
   },
@@ -44,6 +44,8 @@
     { "name": "vyud_list_accounts", "description": "List connected publishing accounts (id + platform)." },
     { "name": "vyud_list_posts", "description": "List the caller's posts, newest first." },
     { "name": "vyud_inspect_api", "description": "Fetch the OpenAPI schema to verify contracts." },
+    { "name": "vyud_channel_stats", "description": "Own Telegram channel analytics: subscribers begin/end/delta, posts and views over a period." },
+    { "name": "vyud_post_stats", "description": "Per-post Telegram metrics (views/forwards/replies/reactions) with Publisher post linkage." },
     { "name": "vyud_generate_content_plan", "description": "Generate a raw content plan for review." },
     { "name": "vyud_generate_image", "description": "Generate an image via OpenRouter and attach it to a post's image_url." },
     { "name": "vyud_upload_file", "description": "Upload a file and get a permanent URL to attach to a post." },
