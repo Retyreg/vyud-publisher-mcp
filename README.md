@@ -22,6 +22,7 @@ Server name: `vyud_publisher_mcp`. Python 3.11+ (FastMCP, httpx, pydantic v2).
 | `vyud_inspect_api` | `GET /openapi.json` | no | usually `available:false` in prod (SPA serves root) |
 | `vyud_channel_stats` | `GET /api/analytics/tg/channels` | yes | own MTProto collector: subscribers begin/end/Δ, posts + views per period |
 | `vyud_post_stats` | `GET /api/analytics/tg/posts` | yes | per-post views/forwards/replies/reactions, `t.me` link, Publisher `post_id` when matched |
+| `vyud_dzen_stats` | `GET /api/analytics/dzen/channels` | yes | Dzen channels: subscribers and views begin/end/Δ per period, freshness; `include_points` for the raw series |
 | `vyud_generate_content_plan` | `POST /api/ai/content-plan` | yes | returns raw plan for review; **costs credits** |
 | `vyud_generate_image` | `POST /api/ai/generate-image` | yes | FLUX/Gemini via OpenRouter; **costs credits**; optional `post_id` attaches it in one call |
 | `vyud_upload_file` | `POST /api/media/upload-document` | yes | upload a file (text or local path) → permanent URL for `attachments`; free |
@@ -127,6 +128,10 @@ vyud_schedule_post(
 - `content` is plain text: HTML in it is shown as text, not rendered.
 - On other platforms `dzen_meta` is ignored and never sent; the result carries
   a `note`.
+- `vyud_dzen_stats(since?)` reads channel stats (subscribers, views) collected
+  from the public Dzen channel page every 3h. `views` sums the publication cards
+  visible on that page — a trend, not the channel total. There are no
+  per-publication Dzen stats.
 
 ### Editing and deleting posts
 

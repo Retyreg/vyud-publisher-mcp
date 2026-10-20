@@ -602,6 +602,53 @@ async def vyud_post_stats(
         return _err(exc)
 
 
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Dzen channel stats", readOnlyHint=True, openWorldHint=True
+    )
+)
+async def vyud_dzen_stats(
+    since: Optional[str] = None,
+    include_points: bool = False,
+) -> dict[str, Any]:
+    """Dzen channel analytics: subscribers and views over a period.
+
+    GET /api/analytics/dzen/channels (auth). One entry per connected Dzen
+    account of the caller. Data comes from Publisher's collector (timer
+    vyud-dzen-stats, every 3h), which reads the PUBLIC channel page — no login
+    to Dzen. Hence ``views`` is the sum over the publication cards visible on
+    that page, not the whole channel archive: read it as a trend, and expect
+    it to dip when old cards scroll off the page.
+
+    Per channel: ``subscribers_start`` / ``subscribers_end`` (first/last
+    measurement in the period), ``subscribers_delta``, the same three for
+    ``views``, ``publications_seen``, ``last_capture_at``, ``source``
+    ("json" = page data, "text" = fallback parse of the page text) and
+    ``stale`` (+ ``warning``) when there is no measurement for over 24h.
+    There are no per-publication Dzen stats — Dzen exposes none publicly.
+
+    ``since``: YYYY-MM-DD or ISO-8601, default 7 days ago. ``include_points``:
+    also return every measurement (``points``) — off by default, since a
+    90-day period is ~700 rows per channel. Read-only — safe for scheduled runs.
+    """
+    params: dict[str, Any] = {}
+    if since:
+        params["since"] = since
+    try:
+        data = await _request("GET", "/analytics/dzen/channels", params=params or None)
+    except ApiError as exc:
+        return _err(exc)
+    if not isinstance(data, dict):
+        return {"ok": True, "data": data}
+    channels = data.get("channels") or []
+    if not include_points:
+        channels = [{k: v for k, v in ch.items() if k != "points"} for ch in channels]
+    result: dict[str, Any] = {"ok": True, **data, "channels": channels}
+    if not channels:
+        result["note"] = "no Dzen accounts connected — add one in Publisher: Settings → Add → Дзен"
+    return result
+
+
 # ─── Generation ──────────────────────────────────────────────────────────────
 
 
