@@ -440,7 +440,7 @@ async def vyud_list_models() -> dict[str, Any]:
 async def vyud_list_accounts() -> dict[str, Any]:
     """List connected publishing accounts. GET /api/accounts/ (auth required).
 
-    Returns ``id`` + ``platform`` (telegram/linkedin/vk/instagram) + ``name``
+    Returns ``id`` + ``platform`` (telegram/linkedin/vk/instagram/x/ok/blog/dzen) + ``name``
     and the last health-check status. Use an account ``id`` as ``account_id``
     when scheduling — it determines which channel a post publishes to.
     """
@@ -805,6 +805,48 @@ def _blog_slug_error(slug: str) -> Optional[str]:
     return None
 
 
+# ─── Dzen publications (platform="dzen") ─────────────────────────────────────
+# Dzen has no publishing API: Publisher serves an RSS feed that Dzen pulls on
+# its own, and a published dzen post simply appears in that feed. What the
+# feed needs beyond the flat text lives in the post's ``dzen_meta`` JSON:
+#
+#   format         "article" | "post"            (required)
+#   title          str — required for an article; a post falls back to its first line
+#   cover_url      https image URL — required for an article (or the post's image_url)
+#   description    lead for the feed card
+#   index          bool, default true            (show in Dzen search/recommendations)
+#   comments       "all" | "subscribers" | "none", default "all"
+#   adult          bool, default false           (18+)
+#   draft          bool, default false           (Dzen keeps it as a draft)
+#   canonical_url  https URL of the original on your own site, no ?query/#anchor
+#
+# The backend (services/dzen_meta.py in Retyreg/VYUD-AI-Scheduler) enforces the
+# full rules — an article needs >= 300 chars, a post <= 4000 — and 400s a
+# *scheduled* dzen post that breaks any of them, listing every problem at once.
+# Here only the shape is checked, so a typo'd key or missing format comes back
+# as a pointed message without a round-trip.
+
+DZEN_FORMATS = ("article", "post")
+DZEN_META_KEYS = frozenset(
+    {"format", "title", "cover_url", "description", "index", "comments", "adult", "draft", "canonical_url"}
+)
+
+
+def _dzen_meta_error(meta: Any) -> Optional[str]:
+    """Why ``meta`` can't be a dzen_meta, or None if its shape is fine."""
+    if not isinstance(meta, dict):
+        return 'dzen_meta must be an object, e.g. {"format": "post"}'
+    if meta.get("format") not in DZEN_FORMATS:
+        return 'dzen_meta.format must be "article" or "post"'
+    unknown = sorted(set(meta) - DZEN_META_KEYS)
+    if unknown:
+        return (
+            f"unknown dzen_meta keys: {', '.join(unknown)} — allowed: "
+            + ", ".join(sorted(DZEN_META_KEYS))
+        )
+    return None
+
+
 # ─── Scheduling ──────────────────────────────────────────────────────────────
 
 
@@ -821,6 +863,7 @@ async def _create_scheduled_post(
     content: str, platform: str, account_id: str, scheduled_at: str,
     attachments: Optional[list[dict[str, Any]]] = None,
     blog_meta: Optional[dict[str, Any]] = None,
+    dzen_meta: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "content": content,
@@ -835,6 +878,9 @@ async def _create_scheduled_post(
     # column, and sending it would be noise in their rows.
     if blog_meta:
         body["blog_meta"] = blog_meta
+    # Same for dzen_meta and platform="dzen".
+    if dzen_meta:
+        body["dzen_meta"] = dzen_meta
     return await _request("POST", "/posts/", json_body=body)
 
 
@@ -851,6 +897,7 @@ async def vyud_schedule_post(
     attachments: Optional[list[dict[str, Any]]] = None,
     title: Optional[str] = None,
     slug: Optional[str] = None,
+    dzen_meta: Optional[dict[str, Any]] = None,
     model: Optional[str] = None,  # accepted for symmetry; posts store no model field
 ) -> dict[str, Any]:
     """Create a single SCHEDULED post for autoposting. POST /api/posts/ (auth).
@@ -871,7 +918,19 @@ async def vyud_schedule_post(
     post without them. ``content`` is the article body in markdown. ``slug``
     must be lowercase latin letters, digits and single hyphens — transliterate
     a Russian title instead of passing it through. On every other platform both
-    arguments are ignored and never sent.
+    arguments are ignored and never sent — except ``title`` on ``dzen``, below.
+
+    ``dzen_meta`` is for ``platform="dzen"`` and is REQUIRED there: at least
+    ``{"format": "post"}`` (short text, <= 4000 chars) or ``{"format":
+    "article", "title": ..., "cover_url": ...}`` (>= 300 chars, needs a title and
+    a cover). Other keys: ``description``, ``comments`` (all/subscribers/none),
+    ``index``, ``adult``, ``draft``, ``canonical_url`` — see the comment block
+    above ``_dzen_meta_error``. A ``title`` argument fills ``dzen_meta.title``
+    when the dict has none. For a cover, pass an https image URL as
+    ``cover_url`` (e.g. one returned by ``vyud_generate_image``/``vyud_upload_file``).
+    ``content`` is plain text: a blank line starts a paragraph, HTML is shown
+    as text. Publishing only puts the post into the RSS feed; Dzen picks it up
+    on its next crawl.
     """
     try:
         account = await _resolve_account(account_id)
@@ -900,12 +959,32 @@ async def vyud_schedule_post(
             if slug_err:
                 return {"ok": False, "error": slug_err}
             blog_meta = {"title": title_s, "slug": slug_s}
+        elif platform == "dzen":
+            if dzen_meta is None:
+                return {
+                    "ok": False,
+                    "error": (
+                        'a Dzen post needs dzen_meta — at least {"format": "post"}, or '
+                        '{"format": "article", "title": ..., "cover_url": ...} for an article'
+                    ),
+                }
+            meta_err = _dzen_meta_error(dzen_meta)
+            if meta_err:
+                return {"ok": False, "error": meta_err}
+            dzen_meta = dict(dzen_meta)
+            if title is not None and not dzen_meta.get("title"):
+                dzen_meta["title"] = title.strip()
+            if slug is not None:
+                note = "slug is blog-only and was ignored for platform 'dzen'"
         elif title is not None or slug is not None:
             # Say so rather than dropping them silently — on a Telegram or VK
             # post they have nowhere to go.
             note = f"title/slug are blog-only and were ignored for platform {platform!r}"
+        if dzen_meta is not None and platform != "dzen":
+            dzen_meta = None
+            note = (note + "; " if note else "") + f"dzen_meta is dzen-only and was ignored for platform {platform!r}"
         post = await _create_scheduled_post(
-            content, platform, account_id, scheduled_at, attachments, blog_meta
+            content, platform, account_id, scheduled_at, attachments, blog_meta, dzen_meta
         )
         result = {"ok": True, "post_id": post.get("id"), "status": post.get("status"), "post": post}
         if note:
@@ -1005,6 +1084,7 @@ async def vyud_schedule_week(
     expand: bool = True,
     language: str = "ru",
     audience: Optional[str] = None,
+    dzen_meta: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Plan a whole week and create the scheduled posts. Head workflow tool.
 
@@ -1024,6 +1104,11 @@ async def vyud_schedule_week(
     first: with ``times=["10:00","18:00"]`` and 7 posts you get one post/day for
     7 days at 10:00; 14 posts gives two/day. ``start_date`` defaults to the next
     Monday (strictly future, so nothing fires immediately).
+
+    For ``platform="dzen"`` every post gets ``dzen_meta`` (default
+    ``{"format": "post"}`` — a week of generated posts is short-form); an item
+    in ``items`` may carry its own ``dzen_meta`` to override it, e.g. to make
+    one entry an article. Ignored on other platforms.
 
     Always returns a per-item table even on partial failure — posts already
     created in Supabase are reported, never silently discarded.
@@ -1051,6 +1136,12 @@ async def vyud_schedule_week(
             "ok": False,
             "error": f"platform mismatch: account is {account['platform']!r}, post is {platform!r}",
         }
+    week_dzen_meta: Optional[dict[str, Any]] = None
+    if platform == "dzen":
+        week_dzen_meta = dzen_meta if dzen_meta is not None else {"format": "post"}
+        meta_err = _dzen_meta_error(week_dzen_meta)
+        if meta_err:
+            return {"ok": False, "error": meta_err}
 
     # 2) Build the list of post bodies.
     posts: list[dict[str, Any]]
@@ -1061,11 +1152,19 @@ async def vyud_schedule_week(
             content = (it.get("content") or "").strip()
             if not content:
                 continue
+            item_platform = it.get("platform") or platform
+            item_meta: Optional[dict[str, Any]] = None
+            if item_platform == "dzen":
+                item_meta = it.get("dzen_meta") or week_dzen_meta or {"format": "post"}
+                meta_err = _dzen_meta_error(item_meta)
+                if meta_err:
+                    return {"ok": False, "error": f"item {len(posts) + 1}: {meta_err}"}
             posts.append(
                 {
                     "content": content,
-                    "platform": it.get("platform") or platform,
+                    "platform": item_platform,
                     "account_id": it.get("account_id") or account_id,
+                    "dzen_meta": item_meta,
                 }
             )
         if not posts:
@@ -1106,7 +1205,9 @@ async def vyud_schedule_week(
                 if expand
                 else _compose_from_item(item, topic)
             )
-            posts.append({"content": content, "platform": platform, "account_id": account_id})
+            posts.append(
+                {"content": content, "platform": platform, "account_id": account_id, "dzen_meta": week_dzen_meta}
+            )
         if not posts:
             return {"ok": False, "error": "content-plan returned an empty/unusable plan"}
     else:
@@ -1137,7 +1238,9 @@ async def vyud_schedule_week(
             "account_id": post["account_id"],
         }
         try:
-            res = await _create_scheduled_post(post["content"], post["platform"], post["account_id"], iso)
+            res = await _create_scheduled_post(
+                post["content"], post["platform"], post["account_id"], iso, dzen_meta=post.get("dzen_meta")
+            )
             row["post_id"] = res.get("id")
             row["status"] = res.get("status", "scheduled")
             created += 1
@@ -1177,6 +1280,7 @@ async def vyud_update_post(
     attachments: Optional[list[dict[str, Any]]] = None,
     title: Optional[str] = None,
     slug: Optional[str] = None,
+    dzen_meta: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Edit a draft or scheduled post. PATCH /api/posts/{post_id} (auth).
 
@@ -1199,6 +1303,13 @@ async def vyud_update_post(
     title keeps the locale, excerpt and announce list stored beside it. On any
     other platform both are ignored. ``slug`` must be lowercase latin letters,
     digits and single hyphens.
+
+    ``dzen_meta`` applies only to a ``dzen`` post (already there or moved via
+    ``platform="dzen"``). Its keys are merged into the post's existing
+    ``dzen_meta`` — pass only what changes, e.g. ``{"draft": false}``; a
+    ``title`` argument on a dzen post sets ``dzen_meta.title``. Moving a post to
+    dzen that has no ``dzen_meta`` yet needs at least ``{"format": ...}``.
+    Setting ``image_url`` also gives an article its cover.
     """
     body: dict[str, Any] = {}
     if content is not None:
@@ -1215,8 +1326,8 @@ async def vyud_update_post(
         body["image_url"] = image_url
     if attachments is not None:
         body["attachments"] = attachments
-    if not body and title is None and slug is None:
-        return {"ok": False, "error": "no fields to update — pass at least one of content/status/scheduled_at/platform/account_id/image_url/attachments/title/slug"}
+    if not body and title is None and slug is None and dzen_meta is None:
+        return {"ok": False, "error": "no fields to update — pass at least one of content/status/scheduled_at/platform/account_id/image_url/attachments/title/slug/dzen_meta"}
     try:
         if account_id:
             account = await _resolve_account(account_id)
@@ -1229,12 +1340,37 @@ async def vyud_update_post(
                     "error": f"platform mismatch: account is {account['platform']!r}, post is {check_platform!r}",
                 }
         note: Optional[str] = None
-        if title is not None or slug is not None:
+        if title is not None or slug is not None or dzen_meta is not None:
             # Which platform the post ends up on decides whether these mean
             # anything — the one this call sets, else the one it already has.
             current = await _request("GET", f"/posts/{post_id}") or {}
             effective_platform = platform or current.get("platform")
-            if effective_platform == "blog":
+            if dzen_meta is not None and effective_platform != "dzen":
+                note = f"dzen_meta is dzen-only and was ignored (the post's platform is {effective_platform!r})"
+                dzen_meta = None
+                if not body and title is None and slug is None:
+                    return {"ok": False, "error": note + " — nothing left to update"}
+            if effective_platform == "dzen":
+                # Same as blog_meta: PATCH replaces the jsonb wholesale, so merge.
+                meta = dict(current.get("dzen_meta") or {})
+                if dzen_meta is not None:
+                    if not isinstance(dzen_meta, dict):
+                        return {"ok": False, "error": "dzen_meta must be an object"}
+                    meta.update(dzen_meta)
+                if title is not None:
+                    meta["title"] = title.strip()
+                if dzen_meta is not None or title is not None:
+                    meta_err = _dzen_meta_error(meta)
+                    if meta_err:
+                        return {"ok": False, "error": meta_err}
+                    body["dzen_meta"] = meta
+                if slug is not None:
+                    note = "slug is blog-only and was ignored for a dzen post"
+                    if not body:
+                        return {"ok": False, "error": note + " — nothing left to update"}
+            elif title is None and slug is None:
+                pass
+            elif effective_platform == "blog":
                 # PATCH replaces blog_meta wholesale (it is one jsonb column),
                 # so send the merged object, not just the changed keys —
                 # otherwise a title edit would drop locale/excerpt/announce_*.
@@ -1249,7 +1385,7 @@ async def vyud_update_post(
                     meta["slug"] = slug_s
                 body["blog_meta"] = meta
             else:
-                note = (
+                note = (note + "; " if note else "") + (
                     "title/slug are blog-only and were ignored "
                     f"(the post's platform is {effective_platform!r})"
                 )
