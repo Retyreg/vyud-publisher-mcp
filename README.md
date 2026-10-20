@@ -22,12 +22,13 @@ Server name: `vyud_publisher_mcp`. Python 3.11+ (FastMCP, httpx, pydantic v2).
 | `vyud_inspect_api` | `GET /openapi.json` | no | usually `available:false` in prod (SPA serves root) |
 | `vyud_channel_stats` | `GET /api/analytics/tg/channels` | yes | own MTProto collector: subscribers begin/end/Δ, posts + views per period |
 | `vyud_post_stats` | `GET /api/analytics/tg/posts` | yes | per-post views/forwards/replies/reactions, `t.me` link, Publisher `post_id` when matched |
+| `vyud_dzen_stats` | `GET /api/analytics/dzen/channels` | yes | Dzen channels: subscribers and views begin/end/Δ per period, freshness; `include_points` for the raw series |
 | `vyud_generate_content_plan` | `POST /api/ai/content-plan` | yes | returns raw plan for review; **costs credits** |
 | `vyud_generate_image` | `POST /api/ai/generate-image` | yes | FLUX/Gemini via OpenRouter; **costs credits**; optional `post_id` attaches it in one call |
 | `vyud_upload_file` | `POST /api/media/upload-document` | yes | upload a file (text or local path) → permanent URL for `attachments`; free |
-| `vyud_schedule_post` | `POST /api/posts/` | yes | one post, `status="scheduled"`; optional `attachments`; `title`/`slug` for **blog articles — see below**; **Instagram posts need an image — see below** |
-| `vyud_schedule_week` | content-plan + posts | yes | head workflow; **costs credits** when expanding |
-| `vyud_update_post` | `PATCH /api/posts/{id}` | yes | edit content/schedule/platform/account/`attachments`/blog `title`/`slug` of a draft/scheduled post |
+| `vyud_schedule_post` | `POST /api/posts/` | yes | one post, `status="scheduled"`; optional `attachments`; `title`/`slug` for **blog articles — see below**; `dzen_meta` for **Dzen — see below**; **Instagram posts need an image — see below** |
+| `vyud_schedule_week` | content-plan + posts | yes | head workflow; **costs credits** when expanding; on `dzen` every post gets `dzen_meta` (default `{"format": "post"}`) |
+| `vyud_update_post` | `PATCH /api/posts/{id}` | yes | edit content/schedule/platform/account/`attachments`/blog `title`/`slug`/`dzen_meta` of a draft/scheduled post |
 | `vyud_delete_post` | `DELETE /api/posts/{id}` | yes | permanently delete a draft/scheduled post; no undo |
 | `vyud_revert_post_to_draft` | `POST /api/posts/{id}/draft` | yes | bring a scheduled / **failed** / archived post back to draft; clears `scheduled_at` and retry state |
 | `vyud_archive_post` | `POST /api/posts/{id}/archive` | yes | write a failed/draft post off: `status=archived`, row kept, hidden from the default list; reversible via revert-to-draft |
@@ -82,6 +83,55 @@ vyud_schedule_post(
   `announce_account_ids`) are not exposed here — set them in the Publisher UI.
   `locale` defaults to the blog account's `default_locale`, and the cover comes
   from the post's `image_url` (`vyud_generate_image` writes it).
+
+### Dzen posts need `dzen_meta`
+
+`platform="dzen"` does not call Dzen at all: Publisher serves an RSS feed that
+Dzen pulls by itself, and a published dzen post simply appears in it (Dzen picks
+it up on its next crawl — not instantly). What the feed needs beyond the flat
+text lives in the post's `dzen_meta`, and the backend rejects a **scheduled**
+dzen post without a valid one:
+
+```
+vyud_schedule_post(
+    content="Свободные окна на пятницу!\nПишите в директ.",
+    platform="dzen",
+    account_id=<dzen account>,
+    scheduled_at="2026-10-21T10:00:00+03:00",
+    dzen_meta={"format": "post"},
+)
+
+vyud_schedule_post(
+    content="<plain text, 300+ chars; a blank line starts a paragraph>",
+    platform="dzen",
+    account_id=<dzen account>,
+    scheduled_at="2026-10-22T10:00:00+03:00",
+    title="Осенний пилинг: что важно знать",
+    dzen_meta={"format": "article", "cover_url": "https://…/cover.jpg"},
+)
+```
+
+| Key | Rule |
+|---|---|
+| `format` | **required**: `post` (≤ 4000 chars, title optional — first line is used) or `article` (≥ 300 chars, needs `title` and a cover) |
+| `title` | ≤ 250 chars; the tool's `title` argument fills it when the dict has none |
+| `cover_url` | https image URL (e.g. from `vyud_generate_image` / `vyud_upload_file`); or set the post's `image_url` |
+| `description` | lead for the feed card, ≤ 1000 chars |
+| `comments` | `all` (default) / `subscribers` / `none` |
+| `index` / `adult` / `draft` | booleans; `draft: true` makes Dzen keep it as a draft |
+| `canonical_url` | https URL of the original on your own site, without `?…`/`#…` |
+
+- The connector checks only the shape (`format`, unknown keys) before sending;
+  the backend checks the rest and its 400 lists every problem at once.
+- `vyud_update_post(post_id=..., dzen_meta={"draft": false})` **merges** into
+  the existing `dzen_meta`; `title=` on a dzen post sets `dzen_meta.title`.
+- `content` is plain text: HTML in it is shown as text, not rendered.
+- On other platforms `dzen_meta` is ignored and never sent; the result carries
+  a `note`.
+- `vyud_dzen_stats(since?)` reads channel stats (subscribers, views) collected
+  from the public Dzen channel page every 3h. `views` sums the publication cards
+  visible on that page — a trend, not the channel total. There are no
+  per-publication Dzen stats.
 
 ### Editing and deleting posts
 
