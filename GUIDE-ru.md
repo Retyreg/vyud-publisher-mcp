@@ -3,6 +3,17 @@
 Как всё устроено и как этим пользоваться. Технический README (EN) — рядом: [README.md](README.md).
 Дата: 2026-07-01.
 
+> Сервер работает с **любыми MCP-клиентами** — Claude Code/Desktop, Cursor, Cline, Roo Code,
+> Gemini CLI, Codex CLI, Windsurf, Continue и т.д. Различается только конфиг (см. таблицу
+> клиентов в README, раздел «Connect your agent»). Ниже примеры настройки показаны на средах,
+> которые использует автор, — это не ограничение сервера.
+
+---
+
+## 1. Что это
+
+MCP-сервер (`server.py`, FastMCP) — обёртка над REST API **VYUD Publisher** (`publisher.vyud.tech`).
+Позволяет из любой подключённой LLM/CLI (Claude, Gemini, ChatGPT-совместимые клиенты и т.д.): смотреть каналы/модели, генерить контент-план, **планировать посты** (автопостинг делает сам Publisher через APScheduler). Бэкенд Publisher не трогаем.
 ---
 
 ## 1. Что это
