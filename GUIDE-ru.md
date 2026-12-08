@@ -39,7 +39,7 @@ MCP-сервер (`server.py`, FastMCP) — обёртка над REST API **VYU
 `vyud_delete_post` необратим и работает только для draft/scheduled. Упавший (`failed`) пост не удаляется — его либо возвращают в черновики (`vyud_revert_post_to_draft`, retry-поля обнуляются), либо списывают в архив (`vyud_archive_post`: запись остаётся, из выдачи и счётчиков уходит, обратно — через черновики). Хвост одного сломанного аккаунта снимается разом: `vyud_bulk_archive(account_id, before_date)` → возвращает список id. `vyud_health` теперь отдаёт `queue.failed_by_account`. `vyud_publish_post_now` публикует прямо сейчас, минуя расписание —
 тоже необратимо.
 
-Папка проекта: `/Users/dmitrijvatutov/Claude/Projects/VYUD Publisher/vyud-publisher-mcp/`
+Папка проекта: `~/projects/vyud-publisher-mcp/`
 ⚠️ **Не перемещать и не удалять** — расширение и конфиги ссылаются на `.venv` по абсолютному пути.
 
 ---
@@ -72,7 +72,7 @@ Publisher-токен живёт ~1 час и refresh-эндпоинта нет. 
   Settings → Extensions → vyud-publisher.
 - **В Code / Desktop-чате:** креды берутся из `.env` в папке проекта (chmod 600, в git не попадает).
   Перезаписать: `python3 set_creds.py` (спросит email и пароль скрыто).
-- Логин-аккаунт: **vatyutovd@gmail.com** (провайдер `email`).
+- Логин-аккаунт: **your-email@example.com** (провайдер `email`).
 
 ---
 
@@ -188,17 +188,16 @@ vyud_schedule_post(content="<от 300 знаков>", platform="dzen", account_i
 
 ## 5. Справочник каналов (account_id)
 
-| Канал | Платформа | account_id |
+Это личный справочник автора — реальные `account_id` здесь не публикуются.
+Пример того, как выглядит такая таблица; актуальные id и платформы всегда
+возвращает один вызов `vyud_list_accounts`:
+
+| Канал (пример) | Платформа | account_id |
 |---|---|---|
-| Team of One (EN launch) | telegram | `6396c269-313d-4e24-bec7-27216698c8a6` |
-| AI Mindset | telegram | `732cf3df-5aa5-4538-a5d8-588315b6a05f` |
-| AI Stack | telegram | `a4f31d58-9035-4e7b-a575-205f064631be` |
-| Solo Founder (`@solo_ai_founder`, RU) | telegram | `9442bea9-a50b-40b1-958e-404be045e7b3` |
-| VYUD AI Telegram | telegram | `a5e83404-0f79-45a2-8507-fc3610e61606` |
-| VYUD AI | vk | `7914d6a5-a80a-420c-8284-6ffc455c05b7` |
-| Dmitry Vatyutov | linkedin | `f515a303-bf20-4882-a87d-457fea0286dd` |
-| VYUD AI IG | instagram | `4ad6fee3-f86e-4abd-a296-d719fdd68369` |
-| VYUD AI LinkedIn | linkedin | `c9491275-…` ⚠️ токен LinkedIn истёк — переподключить в Settings Publisher |
+| Example channel 1 | telegram | `<telegram_account_uuid>` |
+| Example channel 2 | vk | `<vk_account_uuid>` |
+| Personal brand | linkedin | `<linkedin_account_uuid>` |
+| Brand page | instagram | `<instagram_account_uuid>` |
 
 Актуальный список всегда даёт `vyud_list_accounts`.
 
@@ -206,7 +205,7 @@ vyud_schedule_post(content="<от 300 знаков>", platform="dzen", account_i
 
 ## 6. Тексты кампаний живут отдельно
 
-Маркетинг-контент и расписания: `~/Desktop/1AI/Marketing/Campaigns/` (НЕ в `~/Claude/Projects`).
+Маркетинг-контент и расписания: `~/Marketing/Campaigns/`.
 Пример: `2026-W27_en-telegram-launch/` — запуск канала Team of One (файлы `01_…series.md`, `02_…schedule.md`).
 
 **Запланировано (на 2026-07-01):** 5 EN-постов launch-серии в Team of One на 2–9 июля.
@@ -219,7 +218,7 @@ vyud_schedule_post(content="<от 300 знаков>", platform="dzen", account_i
 Расширение содержит **копию** `server.py`. После изменений — пересобрать и переустановить:
 
 ```bash
-cd "/Users/dmitrijvatutov/Claude/Projects/VYUD Publisher/vyud-publisher-mcp" && \
+cd "~/projects/vyud-publisher-mcp" && \
 cp server.py mcpb-build/server.py && \
 npx --yes @anthropic-ai/mcpb pack mcpb-build vyud-publisher.mcpb
 ```

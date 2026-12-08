@@ -12,7 +12,7 @@
     "type": "python",
     "entry_point": "server.py",
     "mcp_config": {
-      "command": "/Users/dmitrijvatutov/Claude/Projects/VYUD Publisher/vyud-publisher-mcp/.venv/bin/python",
+      "command": "/ABSOLUTE/PATH/vyud-publisher-mcp/venv/bin/python",
       "args": [
         "${__dirname}/server.py"
       ],
