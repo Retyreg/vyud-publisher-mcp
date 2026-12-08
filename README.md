@@ -1,6 +1,6 @@
 # vyud-publisher-mcp
 
-MIT-licensed Python [MCP](https://modelcontextprotocol.io) server (FastMCP, stdio) that connects AI coding agents — **Claude Desktop, Cursor, Cline, Roo Code** — to **[VYUD Publisher](https://publisher.vyud.tech)**:
+MIT-licensed Python [MCP](https://modelcontextprotocol.io) server (FastMCP, stdio) that connects **any MCP-compatible AI agent or CLI** to **[VYUD Publisher](https://publisher.vyud.tech)** — including Claude Desktop, Claude Code, Cursor, Cline, Roo Code, Gemini CLI, Codex CLI, Windsurf, Continue and anything else that speaks MCP over stdio:
 
 - **400+ LLMs via OpenRouter** (free models included) for content planning and post generation
 - **Human-in-the-loop scheduling**: the agent drafts a plan, you approve it, posts are scheduled for autoposting
@@ -67,7 +67,19 @@ Paste the result into `.env` as `VYUD_API_TOKEN=...`. It works until it expires 
 
 ## Connect your agent
 
-Claude Desktop / Cursor / Cline / Roo Code (`claude_desktop_config.json` or equivalent `mcpServers` block):
+The server is a plain stdio MCP server, so it plugs into **any MCP client** — the only thing that differs between them is the config file.
+
+| Client | Config location |
+|--------|-----------------|
+| Claude Desktop | `claude_desktop_config.json` |
+| Claude Code | `claude mcp add vyud_publisher -- <python> server.py` (or `~/.claude.json`) |
+| Cursor | `.cursor/mcp.json` |
+| Cline / Roo Code (VS Code) | `cline_mcp_settings.json` / `.roo/mcp.json` |
+| Gemini CLI | `~/.gemini/settings.json` → `mcpServers` |
+| Codex CLI | `~/.codex/config.toml` → `mcp_servers` |
+| Windsurf / Continue / others | their `mcpServers` config |
+
+Generic config shape (same `command`/`args` everywhere):
 
 ```json
 {
@@ -80,7 +92,8 @@ Claude Desktop / Cursor / Cline / Roo Code (`claude_desktop_config.json` or equi
 }
 ```
 
-Credentials are read from the server's own `.env` (loaded automatically), so they stay out of your agent config. You can also pass them via the `env` block instead.
+Credentials are read from the server's own `.env` (loaded automatically), so they stay out of your agent config. You can also pass them via the `env` block instead — supported by every client listed above.
+
 
 Then try:
 
