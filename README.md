@@ -118,6 +118,11 @@ The agent will list models, generate the plan, and create scheduled posts — ea
 - `requirements.txt` pins `mcp>=1.2.0,<2` — the FastMCP import path changed in `mcp` 2.x, so do not upgrade past 1.x.
 - A remote streamable-HTTP transport with OAuth 2.1 is also included (`VYUD_MCP_TRANSPORT=streamable-http`) for self-hosting the connector; stdio is the default for local agents.
 
+## Directory Listing
+
+This server is listed in the Glama MCP directory:
+[glama.ai/mcp/servers/@Retyreg/vyud-publisher-mcp](https://glama.ai/mcp/servers/@Retyreg/vyud-publisher-mcp)
+
 ## License
 
 [MIT](LICENSE) © 2026 Dmitry Vatyutov
