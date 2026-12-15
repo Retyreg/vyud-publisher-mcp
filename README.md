@@ -8,7 +8,7 @@ APScheduler. The Publisher backend is not modified; this is a pure wrapper.
 
 Server name: `vyud_publisher_mcp`. Python 3.11+ (FastMCP, httpx, pydantic v2).
 
-> 🇷🇺 **Быстрая памятка на русском** (как подключено в Code/Desktop/Cowork, авторизация,
+> **Быстрая памятка на русском** (как подключено в Code/Desktop/Cowork, авторизация,
 > планирование постов, справочник каналов, пересборка `.mcpb`, траблшутинг): [ПАМЯТКА.md](ПАМЯТКА.md).
 
 ## Tools
