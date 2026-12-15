@@ -1,7 +1,7 @@
-"""VYUD Publisher MCP server.
+"""Vyud MCP server.
 
-A thin, read-mostly MCP wrapper around the **VYUD Publisher** REST API
-(`publisher.vyud.tech`). It lets an agent generate a weekly content plan with
+A thin, read-mostly MCP wrapper around the **Vyud** REST API
+(`vyud.app`). It lets an agent generate a weekly content plan with
 the Publisher's own LLMs and schedule a whole week of posts for autoposting via
 the Publisher's existing APScheduler — without touching the backend.
 
@@ -74,7 +74,7 @@ from starlette.responses import HTMLResponse, RedirectResponse
 
 # ─── Configuration (secrets only via env, never hardcoded) ───────────────────
 
-BASE_URL = os.getenv("VYUD_PUBLISHER_BASE_URL", "https://publisher.vyud.tech").rstrip("/")
+BASE_URL = os.getenv("VYUD_PUBLISHER_BASE_URL", "https://vyud.app").rstrip("/")
 API_PREFIX = "/" + os.getenv("VYUD_API_PREFIX", "/api").strip("/")
 API_TOKEN = os.getenv("VYUD_API_TOKEN")  # explicit Supabase JWT; optional override / quick test
 DEFAULT_TZ = os.getenv("VYUD_DEFAULT_TZ", "Europe/Moscow")
@@ -104,7 +104,7 @@ MCP_PORT = int(os.getenv("VYUD_MCP_PORT", "8000"))
 MCP_PUBLIC_URL = os.getenv("VYUD_MCP_PUBLIC_URL", "").rstrip("/")
 
 LOGIN_FORM = """<!doctype html>
-<html><head><meta charset="utf-8"><title>VYUD Publisher — Sign in</title>
+<html><head><meta charset="utf-8"><title>Vyud — Sign in</title>
 <style>
 body{{font-family:system-ui,sans-serif;background:#0b0d12;color:#e6e6e6;display:flex;
      align-items:center;justify-content:center;height:100vh;margin:0}}
@@ -119,7 +119,7 @@ button{{width:100%;margin-top:1.4rem;padding:.7rem;border:0;border-radius:8px;
 .err{{color:#f97066;font-size:.85rem;margin-top:.8rem}}
 </style></head><body>
 <form method="post" action="/login?session={session}">
-<h1>VYUD Publisher — sign in to authorize this connector</h1>
+<h1>Vyud — sign in to authorize this connector</h1>
 <label>Email</label><input type="email" name="email" required autofocus>
 <label>Password</label><input type="password" name="password" required>
 {error}
@@ -929,6 +929,47 @@ async def _create_scheduled_post(
     if dzen_meta:
         body["dzen_meta"] = dzen_meta
     return await _request("POST", "/posts/", json_body=body)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Submit post for approval", readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True
+    )
+)
+async def vyud_submit_for_approval(
+    content: str,
+    platform: str,
+    account_id: str,
+    scheduled_at: str,
+    attachments: Optional[list[dict[str, Any]]] = None,
+) -> dict[str, Any]:
+    """Create a post in the pending_approval staging queue (human-in-the-loop).
+
+    Nothing is published automatically: the linked Telegram chat receives an
+    approval card with inline buttons. Approve -> the post flips to scheduled
+    and is delivered by APScheduler at ``scheduled_at``. Reject -> it goes back
+    to draft for edits.
+
+    ``account_id`` selects the channel the post publishes to after approval.
+    ``scheduled_at`` must be an ISO-8601 timestamp, ideally tz-aware.
+    ``attachments`` is the same format as ``vyud_schedule_post`` (Telegram only).
+    """
+    account = await _resolve_account(account_id)
+    if not account:
+        return {"ok": False, "error": f"account_id {account_id!r} not found"}
+    if account.get("platform") and account["platform"] != platform:
+        return {"ok": False, "error": f"platform mismatch: account is {account['platform']!r}"}
+    body: dict[str, Any] = {
+        "content": content,
+        "platform": platform,
+        "account_id": account_id,
+        "scheduled_at": scheduled_at,
+        "status": "pending_approval",
+    }
+    if attachments:
+        body["attachments"] = attachments
+    post = await _request("POST", "/posts/", json_body=body)
+    return {"ok": True, "post_id": post.get("id"), "status": post.get("status"), "post": post}
 
 
 @mcp.tool(

@@ -1,4 +1,4 @@
-# Памятка: MCP-коннектор VYUD Publisher
+# Памятка: MCP-коннектор Vyud
 
 Как всё устроено и как этим пользоваться. Технический README (EN) — рядом: [README.md](README.md).
 Дата: 2026-07-01.
@@ -12,13 +12,13 @@
 
 ## 1. Что это
 
-MCP-сервер (`server.py`, FastMCP) — обёртка над REST API **VYUD Publisher** (`publisher.vyud.tech`).
+MCP-сервер (`server.py`, FastMCP) — обёртка над REST API **Vyud** (`vyud.app`).
 Позволяет из любой подключённой LLM/CLI (Claude, Gemini, ChatGPT-совместимые клиенты и т.д.): смотреть каналы/модели, генерить контент-план, **планировать посты** (автопостинг делает сам Publisher через APScheduler). Бэкенд Publisher не трогаем.
 ---
 
 ## 1. Что это
 
-MCP-сервер (`server.py`, FastMCP) — обёртка над REST API **VYUD Publisher** (`publisher.vyud.tech`).
+MCP-сервер (`server.py`, FastMCP) — обёртка над REST API **Vyud** (`vyud.app`).
 Позволяет из Claude: смотреть каналы/модели, генерить контент-план, **планировать посты** (автопостинг делает сам Publisher через APScheduler). Бэкенд Publisher не трогаем.
 
 **19 инструментов:** `vyud_health`, `vyud_list_models`, `vyud_list_accounts`, `vyud_list_posts`,
@@ -80,7 +80,7 @@ Publisher-токен живёт ~1 час и refresh-эндпоинта нет. 
 
 Пример запроса к Claude (в любой из сред, где коннектор подключён):
 
-> «Покажи мои каналы в VYUD Publisher» → «Запланируй пост <текст> в канал Team of One на 2 июля 19:00 Астана».
+> «Покажи мои каналы в Vyud» → «Запланируй пост <текст> в канал Team of One на 2 июля 19:00 Астана».
 
 Правила, которые надо соблюдать (проверено по бэкенду):
 - **`account_id` обязателен** — определяет канал. Платформа поста должна совпадать с платформой канала.
@@ -452,7 +452,7 @@ zip с `manifest.json` и `server.py` в корне, поэтому архив �
   идентификации билда расширения используй `manifest.json.version`.
 
 **Осталось руками (GUI, не автоматизируется):** в Claude Desktop —
-Settings → Extensions → Uninstall "VYUD Publisher" → Install Extension →
+Settings → Extensions → Uninstall "Vyud" → Install Extension →
 выбрать пересобранный `vyud-publisher.mcpb`. Без этого шага Cowork/Desktop
 по-прежнему будет видеть старые 8 инструментов, т.к. Desktop не читает
 `~/.claude.json`.
