@@ -1,4 +1,4 @@
-"""OAuth 2.1 authorization server for the VYUD Publisher remote MCP connector.
+"""OAuth 2.1 authorization server for the Vyud remote MCP connector.
 
 Single-tenant by design: the only "user" this server will ever authenticate is
 the Publisher account owner (``VYUD_EMAIL``). The ``/authorize`` step shows a

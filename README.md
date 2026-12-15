@@ -324,3 +324,9 @@ local use; do not commit it.
 `vyud_generate_image` uses a fixed 150s timeout regardless of
 `VYUD_HTTP_TIMEOUT` — the backend opens its own 90s upstream call to
 OpenRouter plus a Supabase Storage upload, exceeding the default budget.
+
+## Links
+
+- Website: <https://vyud.app>
+- GitHub: <https://github.com/Retyreg/vyud-publisher-mcp>
+- Glama MCP directory: <https://glama.ai/mcp/servers/@Retyreg/vyud-publisher-mcp>

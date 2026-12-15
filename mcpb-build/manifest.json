@@ -1,10 +1,10 @@
 {
   "manifest_version": "0.2",
   "name": "vyud-publisher",
-  "display_name": "VYUD Publisher",
+  "display_name": "Vyud",
   "version": "1.7.0",
-  "description": "Schedule and autopost content across your channels via VYUD Publisher (publisher.vyud.tech).",
-  "long_description": "Wraps the VYUD Publisher REST API as MCP tools: list accounts and models, generate a content plan, generate/attach post images, schedule/edit/delete posts (including Dzen publications with their format/title/cover via dzen_meta), revert to draft, archive stale/failed posts, publish now, plan a whole week, and read own Telegram channel analytics (subscribers and per-post views from Publisher's MTProto collector) and Dzen channel analytics (subscribers and views). Auto-logs in with your Publisher email + password (entered at install, stored by the OS keychain) and refreshes the access token itself.",
+  "description": "Schedule and autopost content across your channels via Vyud (vyud.app).",
+  "long_description": "Wraps the Vyud REST API as MCP tools: list accounts and models, generate a content plan, generate/attach post images, schedule/edit/delete posts (including Dzen publications with their format/title/cover via dzen_meta), revert to draft, archive stale/failed posts, publish now, plan a whole week, and read own Telegram channel analytics (subscribers and per-post views from Publisher's MTProto collector) and Dzen channel analytics (subscribers and views). Auto-logs in with your Publisher email + password (entered at install, stored by the OS keychain) and refreshes the access token itself.",
   "author": {
     "name": "VYUD AI"
   },
@@ -12,7 +12,7 @@
     "type": "python",
     "entry_point": "server.py",
     "mcp_config": {
-      "command": "/ABSOLUTE/PATH/vyud-publisher-mcp/venv/bin/python",
+      "command": "/Users/dmitrijvatutov/Claude/Projects/Vyud/vyud-publisher-mcp/.venv/bin/python",
       "args": [
         "${__dirname}/server.py"
       ],
@@ -27,13 +27,13 @@
     "email": {
       "type": "string",
       "title": "Publisher email",
-      "description": "Email you use to sign in at publisher.vyud.tech",
+      "description": "Email you use to sign in at vyud.app",
       "required": true
     },
     "password": {
       "type": "string",
       "title": "Publisher password",
-      "description": "Your publisher.vyud.tech password. Stored securely by the OS keychain; used only to log in to the Publisher API.",
+      "description": "Your vyud.app password. Stored securely by the OS keychain; used only to log in to the Publisher API.",
       "sensitive": true,
       "required": true
     }

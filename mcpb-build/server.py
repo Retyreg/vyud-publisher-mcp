@@ -1,7 +1,7 @@
-"""VYUD Publisher MCP server.
+"""Vyud MCP server.
 
-A thin, read-mostly MCP wrapper around the **VYUD Publisher** REST API
-(`publisher.vyud.tech`). It lets an agent generate a weekly content plan with
+A thin, read-mostly MCP wrapper around the **Vyud** REST API
+(`vyud.app`). It lets an agent generate a weekly content plan with
 the Publisher's own LLMs and schedule a whole week of posts for autoposting via
 the Publisher's existing APScheduler — without touching the backend.
 
@@ -74,7 +74,7 @@ from starlette.responses import HTMLResponse, RedirectResponse
 
 # ─── Configuration (secrets only via env, never hardcoded) ───────────────────
 
-BASE_URL = os.getenv("VYUD_PUBLISHER_BASE_URL", "https://publisher.vyud.tech").rstrip("/")
+BASE_URL = os.getenv("VYUD_PUBLISHER_BASE_URL", "https://vyud.app").rstrip("/")
 API_PREFIX = "/" + os.getenv("VYUD_API_PREFIX", "/api").strip("/")
 API_TOKEN = os.getenv("VYUD_API_TOKEN")  # explicit Supabase JWT; optional override / quick test
 DEFAULT_TZ = os.getenv("VYUD_DEFAULT_TZ", "Europe/Moscow")
@@ -104,7 +104,7 @@ MCP_PORT = int(os.getenv("VYUD_MCP_PORT", "8000"))
 MCP_PUBLIC_URL = os.getenv("VYUD_MCP_PUBLIC_URL", "").rstrip("/")
 
 LOGIN_FORM = """<!doctype html>
-<html><head><meta charset="utf-8"><title>VYUD Publisher — Sign in</title>
+<html><head><meta charset="utf-8"><title>Vyud — Sign in</title>
 <style>
 body{{font-family:system-ui,sans-serif;background:#0b0d12;color:#e6e6e6;display:flex;
      align-items:center;justify-content:center;height:100vh;margin:0}}
@@ -119,7 +119,7 @@ button{{width:100%;margin-top:1.4rem;padding:.7rem;border:0;border-radius:8px;
 .err{{color:#f97066;font-size:.85rem;margin-top:.8rem}}
 </style></head><body>
 <form method="post" action="/login?session={session}">
-<h1>VYUD Publisher — sign in to authorize this connector</h1>
+<h1>Vyud — sign in to authorize this connector</h1>
 <label>Email</label><input type="email" name="email" required autofocus>
 <label>Password</label><input type="password" name="password" required>
 {error}
