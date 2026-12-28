@@ -51,11 +51,11 @@ MCP-сервер (`server.py`, FastMCP) — обёртка над REST API **Vyu
 | **Claude Code (CLI)** | user-scope | `~/.claude.json` (`claude mcp add … --scope user`) | ✅ |
 | **Обычный чат Claude Desktop** | локальный stdio | `~/Library/Application Support/Claude/claude_desktop_config.json` | ✅ |
 | **Cowork (расширение)** | Desktop Extension `.mcpb` | Settings → Extensions → `vyud-publisher` | ✅ |
-| **Cowork / Claude web (remote)** | HTTPS + OAuth, задеплоен на `aistack-root` (38.180.108.141) | `https://publisher-mcp.vyud.tech/mcp`, коннектор Advanced → Custom Connector | ✅ с 24.07.2026 |
+| **Cowork / Claude web (remote)** | HTTPS + OAuth, задеплоен на `aistack-root` (`<YOUR_VPS_IP>`) | `https://vyud.app/mcp`, коннектор Advanced → Custom Connector | ✅ с 24.07.2026 |
 
 **Главное, что важно помнить:** Cowork **не видит** stdio-серверы из первых двух конфигов.
 Для Cowork есть два варианта: **`.mcpb`-расширение** (локально) или **remote-коннектор с OAuth**
-(`publisher-mcp.vyud.tech`, детали — README §Remote connector). Логин на этом коннекторе — твой
+(`vyud.app/mcp`, детали — README §Remote connector). Логин на этом коннекторе — твой
 Publisher email/пароль, не отдельный набор кредов.
 Если инструментов `vyud_*` где-то нет — просто среда другая; смотри её конфиг из таблицы.
 
@@ -230,9 +230,9 @@ npx --yes @anthropic-ai/mcpb pack mcpb-build vyud-publisher.mcpb
 
 ---
 
-## 8. Деплой remote-коннектора (`publisher-mcp.vyud.tech`)
+## 8. Деплой remote-коннектора (`vyud.app/mcp`)
 
-Бокс `aistack-root` (38.180.108.141), директория `/root/vyud-publisher-mcp`, юнит
+Бокс `aistack-root` (`<YOUR_VPS_IP>`), директория `/root/vyud-publisher-mcp`, юнит
 `vyud-publisher-mcp.service` (`User=root`), порт 8100 за nginx.
 
 **Обновление — одна команда:**
@@ -388,17 +388,17 @@ zip с `manifest.json` и `server.py` в корне, поэтому архив �
 
 ### 24.07.2026 — remote-коннектор с OAuth (Cowork/Claude web)
 
-Задеплоен `https://publisher-mcp.vyud.tech/mcp` — remote MCP-коннектор
+Задеплоен `https://vyud.app/mcp` — remote MCP-коннектор
 (streamable-HTTP + self-hosted OAuth 2.1, `oauth_provider.py`), для сред,
 которые берут только URL (Cowork без установки `.mcpb`, Claude web).
 Раньше такого не было (см. §2, было явно "мы его НЕ делали").
 
-- Бокс: `aistack-root` (38.180.108.141) — единственный живой на момент
+- Бокс: `aistack-root` (`<YOUR_VPS_IP>`) — единственный живой на момент
   деплоя; прод-бокс Publisher (188.116.20.174) в тот момент лежал (не
   оплачен VPS-хостинг, отдельная история, уже решено).
 - Порт 8100 (не 8000 — там уже висит другое приложение на этом боксе).
 - Systemd-юнит `vyud-publisher-mcp.service`, nginx-vhost + Let's Encrypt
-  через certbot (DNS `publisher-mcp.vyud.tech` → тот же бокс, DNS only).
+  через certbot (DNS `vyud.app` → тот же бокс, DNS only).
 - Авторизация: `/authorize` показывает форму логина, проверяет email+пароль
   через `POST /api/auth/login` Publisher-бэкенда, требует совпадения email
   с `VYUD_EMAIL` на сервере (single-tenant гейт, не мультипользовательская
@@ -406,7 +406,7 @@ zip с `manifest.json` и `server.py` в корне, поэтому архив �
 - Пройден полный цикл вживую: DCR-регистрация → PKCE → логин → обмен кода
   → `tools/list` (все 13) → `tools/call vyud_health` через публичный домен.
 - Грабли по пути: default DNS-rebinding guard у FastMCP пускает только
-  `Host: 127.0.0.1`, а через nginx приходит `Host: publisher-mcp.vyud.tech`
+  `Host: 127.0.0.1`, а через nginx приходит `Host: vyud.app`
   → чинится явным `allowed_hosts` в `transport_security` (см. коммит
   `465cf18`).
 - stdio-режим (Code/Desktop-чат/`.mcpb`) не тронут — транспорт выбирается

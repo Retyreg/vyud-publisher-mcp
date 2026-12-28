@@ -141,7 +141,7 @@ if TRANSPORT == "streamable-http":
 
     from oauth_provider import VyudOAuthProvider
 
-    _public_host = urlparse(MCP_PUBLIC_URL).netloc  # e.g. "publisher-mcp.vyud.tech" (no port -> https default)
+    _public_host = urlparse(MCP_PUBLIC_URL).netloc  # e.g. "vyud.app/mcp" (no port -> https default)
 
     oauth_provider = VyudOAuthProvider(
         db_path=os.getenv(
