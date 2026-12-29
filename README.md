@@ -329,4 +329,4 @@ OpenRouter plus a Supabase Storage upload, exceeding the default budget.
 
 - Website: <https://vyud.app>
 - GitHub: <https://github.com/Retyreg/vyud-publisher-mcp>
-- Glama MCP directory: <https://glama.ai/mcp/servers/@Retyreg/vyud-publisher-mcp>
+- Glama MCP directory: <https://glama.ai/mcp/servers/Retyreg/vyud-publisher-mcp>
