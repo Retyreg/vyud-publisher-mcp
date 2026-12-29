@@ -1,5 +1,9 @@
 # Vyud MCP
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org)
+[![Glama MCP Server](https://glama.ai/mcp/servers/Retyreg/vyud-publisher-mcp/badges/score.svg)](https://glama.ai/mcp/servers/Retyreg/vyud-publisher-mcp)
+
 An MCP (stdio) server that wraps the **Vyud** REST API
 (`vyud.app`). From an agent you can list models/accounts, generate a
 weekly content plan with the Publisher's own LLMs, and **schedule a whole week
@@ -329,4 +333,4 @@ OpenRouter plus a Supabase Storage upload, exceeding the default budget.
 
 - Website: <https://vyud.app>
 - GitHub: <https://github.com/Retyreg/vyud-publisher-mcp>
-- Glama MCP directory: <https://glama.ai/mcp/servers/Retyreg/vyud-publisher-mcp>
+- Glama MCP directory: [![Vyud MCP Server MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/Retyreg/vyud-publisher-mcp/badges/card.svg)](https://glama.ai/mcp/servers/Retyreg/vyud-publisher-mcp)
