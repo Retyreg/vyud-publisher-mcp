@@ -1,0 +1,19 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Retyreg/vyud-publisher-mcp",
+  "title": "Vyud MCP Server",
+  "description": "Controlled Content Flow & 1-click Telegram Approval Gate (20 tools, 400+ LLMs via OpenRouter).",
+  "version": "0.1.0",
+  "websiteUrl": "https://vyud.app",
+  "repository": {
+    "url": "https://github.com/Retyreg/vyud-publisher-mcp",
+    "source": "github",
+    "id": "1286815083"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://vyud.app/mcp"
+    }
+  ]
+}
