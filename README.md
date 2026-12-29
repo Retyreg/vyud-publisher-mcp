@@ -39,6 +39,7 @@ Server name: `vyud_publisher_mcp`. Python 3.11+ (FastMCP, httpx, pydantic v2).
 | `vyud_archive_post` | `POST /api/posts/{id}/archive` | yes | write a failed/draft post off: `status=archived`, row kept, hidden from the default list; reversible via revert-to-draft |
 | `vyud_bulk_archive` | `POST /api/posts/bulk-archive` | yes | archive one account's `failed` posts scheduled before a cut-off; returns the archived ids |
 | `vyud_publish_post_now` | `POST /api/posts/{id}/publish` | yes | publish immediately, bypassing the schedule; irreversible |
+| `vyud_lint_draft` | `POST /api/lint/draft` | yes | Anti-slop check of a draft: 0–50 over 5 axes (directness/rhythm/trust/authenticity/density); call **before** `vyud_submit_for_approval`; optional one-pass rewrite (`auto_rewrite`) |
 
 ### Attaching files to a post (Telegram)
 

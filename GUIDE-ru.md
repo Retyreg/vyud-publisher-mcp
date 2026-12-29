@@ -21,11 +21,11 @@ MCP-сервер (`server.py`, FastMCP) — обёртка над REST API **Vyu
 MCP-сервер (`server.py`, FastMCP) — обёртка над REST API **Vyud** (`vyud.app`).
 Позволяет из Claude: смотреть каналы/модели, генерить контент-план, **планировать посты** (автопостинг делает сам Publisher через APScheduler). Бэкенд Publisher не трогаем.
 
-**19 инструментов:** `vyud_health`, `vyud_list_models`, `vyud_list_accounts`, `vyud_list_posts`,
+**21 инструмент:** `vyud_health`, `vyud_list_models`, `vyud_list_accounts`, `vyud_list_posts`,
 `vyud_inspect_api`, `vyud_channel_stats`, `vyud_post_stats`, `vyud_dzen_stats`, `vyud_generate_content_plan`,
-`vyud_generate_image`, `vyud_upload_file`,
+`vyud_generate_image`, `vyud_upload_file`, `vyud_lint_draft`,
 `vyud_schedule_post`, `vyud_schedule_week`, `vyud_update_post`, `vyud_delete_post`,
-`vyud_revert_post_to_draft`, `vyud_archive_post`, `vyud_bulk_archive`, `vyud_publish_post_now`
+`vyud_revert_post_to_draft`, `vyud_archive_post`, `vyud_bulk_archive`, `vyud_submit_for_approval`, `vyud_publish_post_now`
 (`vyud_generate_image` добавлен 2026-07-14 — генерит картинку через OpenRouter (FLUX/Gemini) и
 опционально сразу проставляет `image_url` посту через `post_id`.
 `vyud_upload_file` добавлен 2026-07-28 — заливает файл (текстом или с локального пути) и отдаёт

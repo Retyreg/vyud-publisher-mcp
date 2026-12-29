@@ -52,7 +52,7 @@ import os
 import re
 import time
 from datetime import date, datetime, time as dtime, timedelta
-from typing import Any, Optional
+from typing import Any, Optional, Union
 from zoneinfo import ZoneInfo
 
 import pathlib
@@ -1607,6 +1607,70 @@ async def vyud_publish_post_now(post_id: str) -> dict[str, Any]:
     try:
         result = await _request("POST", f"/posts/{post_id}/publish")
         return {"ok": True, "post_id": post_id, "result": result}
+    except ApiError as exc:
+        return _err(exc)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Lint a draft for AI slop",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
+)
+async def vyud_lint_draft(
+    content: str,
+    platform: str = "linkedin",
+    language: str = "auto",
+    mode: str = "full",
+    threshold: Optional[int] = None,
+    auto_rewrite: bool = False,
+    model: Optional[str] = None,
+    post_id: Optional[Union[int, str]] = None,
+) -> dict:
+    """Check a draft for AI-slop patterns (Anti-Slop Linter). POST /api/lint/draft (auth).
+
+    Scores the draft 0-50 across five axes — directness, rhythm, trust,
+    authenticity, density — combining deterministic dictionary/regex rules
+    (EN+RU, zero cost) with an optional LLM audit. Recommended to call
+    BEFORE ``vyud_submit_for_approval`` so a sloppy draft gets rewritten
+    instead of queued.
+
+    Args:
+        content: draft text (10..20000 chars).
+        platform: target platform, e.g. ``linkedin`` / ``telegram``.
+        language: ``auto`` (default) forces language detection; or ``ru`` / ``en``.
+        mode: ``full`` (static + LLM audit) or ``static`` (free, <10ms).
+        threshold: passing score 0-50; default 35 (or the workspace setting).
+        auto_rewrite: when True and the draft fails, returns a rewritten
+            version (exactly one LLM pass) with its new static score.
+        model: explicit OpenRouter model id; validated against tier/price-cap
+            policy (free tier always gets the default ``:free`` model).
+        post_id: Publisher post id — persists lint_score/lint_passed/
+            lint_report onto that post (ownership-checked).
+
+    Returns ``{ok, score, max_score: 50, passed, threshold, dimensions,
+    issues[], language, mode_used, rewritten_content?, rewritten_score?,
+    model_used, latency_ms}``.
+    """
+    body: dict[str, Any] = {
+        "content": content,
+        "platform": platform,
+        "language": language,
+        "mode": mode,
+        "auto_rewrite": auto_rewrite,
+    }
+    if threshold is not None:
+        body["threshold"] = threshold
+    if model is not None:
+        body["model"] = model
+    if post_id is not None:
+        body["post_id"] = post_id
+    try:
+        data = await _request("POST", "/lint/draft", json_body=body, timeout=90.0)
+        return {"ok": True, **(data or {})}
     except ApiError as exc:
         return _err(exc)
 
